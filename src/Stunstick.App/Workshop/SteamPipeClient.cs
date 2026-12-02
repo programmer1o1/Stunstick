@@ -101,7 +101,9 @@ internal static class SteamPipeClient
 		string? steamPipePath,
 		IProgress<StunstickProgress>? progress,
 		IProgress<string>? output,
-		CancellationToken cancellationToken)
+		CancellationToken cancellationToken,
+		IReadOnlyList<string>? extraPreviewFiles = null,
+		IReadOnlyList<uint>? removePreviewIndexes = null)
 	{
 		var args = new List<string>
 		{
@@ -125,6 +127,24 @@ internal static class SteamPipeClient
 		{
 			args.Add("--tags");
 			args.Add(string.Join(",", tags));
+		}
+
+		if (removePreviewIndexes is not null)
+		{
+			foreach (var removeIndex in removePreviewIndexes)
+			{
+				args.Add("--remove-preview");
+				args.Add(removeIndex.ToString());
+			}
+		}
+
+		if (extraPreviewFiles is not null)
+		{
+			foreach (var extra in extraPreviewFiles)
+			{
+				args.Add("--extra-preview");
+				args.Add(Path.GetFullPath(extra));
+			}
 		}
 
 		return RunAndParseAsync(

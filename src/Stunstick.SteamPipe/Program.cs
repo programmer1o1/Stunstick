@@ -296,6 +296,33 @@ static class Program
 
 		var tags = ParseCsv(GetOptionValue(args, "--tags"));
 
+		var removePreviewIndexes = new List<uint>();
+		for (var i = 0; i < args.Length - 1; i++)
+		{
+			if (string.Equals(args[i], "--remove-preview", StringComparison.OrdinalIgnoreCase))
+			{
+				if (!uint.TryParse(args[i + 1], out var removeIndex))
+				{
+					return WriteError($"Invalid --remove-preview index: {args[i + 1]}");
+				}
+				removePreviewIndexes.Add(removeIndex);
+			}
+		}
+
+		var extraPreviews = new List<string>();
+		for (var i = 0; i < args.Length - 1; i++)
+		{
+			if (string.Equals(args[i], "--extra-preview", StringComparison.OrdinalIgnoreCase))
+			{
+				var extraPath = Path.GetFullPath(args[i + 1]);
+				if (!File.Exists(extraPath))
+				{
+					return WriteError($"Extra preview file not found: {extraPath}");
+				}
+				extraPreviews.Add(extraPath);
+			}
+		}
+
 		var consumerAppId = new AppId_t(appId);
 		var publishedFileId = new PublishedFileId_t(publishedId);
 
@@ -363,6 +390,23 @@ static class Program
 			if (!SteamUGC.SetItemPreview(handle, previewPath))
 			{
 				throw new InvalidOperationException("SteamUGC.SetItemPreview failed.");
+			}
+			// highest index first so the remaining indexes don't shift
+			foreach (var removeIndex in removePreviewIndexes.Distinct().OrderByDescending(x => x))
+			{
+				WriteEvent(new { type = "log", message = $"Steamworks: RemoveItemPreview [{removeIndex}]" });
+				if (!SteamUGC.RemoveItemPreview(handle, removeIndex))
+				{
+					throw new InvalidOperationException($"SteamUGC.RemoveItemPreview failed: {removeIndex}");
+				}
+			}
+			foreach (var extra in extraPreviews)
+			{
+				WriteEvent(new { type = "log", message = $"Steamworks: AddItemPreviewFile {Path.GetFileName(extra)}" });
+				if (!SteamUGC.AddItemPreviewFile(handle, extra, EItemPreviewType.k_EItemPreviewType_Image))
+				{
+					throw new InvalidOperationException($"SteamUGC.AddItemPreviewFile failed: {extra}");
+				}
 			}
 
 			WriteEvent(new { type = "log", message = $"Steamworks: SubmitItemUpdate {publishedId}..." });
@@ -767,6 +811,7 @@ static class Program
 		{
 			WriteEvent(new { type = "log", message = $"Steamworks: querying item details: {publishedFileId.m_PublishedFileId}..." });
 			queryHandle = SteamUGC.CreateQueryUGCDetailsRequest(new[] { publishedFileId }, 1);
+			SteamUGC.SetReturnAdditionalPreviews(queryHandle, true);
 			var queryCall = SteamUGC.SendQueryUGCRequest(queryHandle);
 			var queryResult = await WaitForCallResultAsync<SteamUGCQueryCompleted_t>(queryCall, cancellationToken).ConfigureAwait(false);
 
@@ -802,6 +847,15 @@ static class Program
 				type = "log",
 				message = $"Steamworks: item details: result={details.m_eResult} creatorAppId={details.m_nCreatorAppID.m_AppId} consumerAppId={details.m_nConsumerAppID.m_AppId} owner={details.m_ulSteamIDOwner} banned={details.m_bBanned} visibility={details.m_eVisibility} fileType={details.m_eFileType} title={details.m_rgchTitle}"
 			});
+
+			var extraCount = SteamUGC.GetQueryUGCNumAdditionalPreviews(queryHandle, 0);
+			for (uint pi = 0; pi < extraCount; pi++)
+			{
+				if (SteamUGC.GetQueryUGCAdditionalPreview(queryHandle, 0, pi, out var previewUrl, 1024, out var previewName, 260, out var previewType))
+				{
+					WriteEvent(new { type = "log", message = $"Steamworks: extra preview [{pi}]: {previewName} ({previewType}) {previewUrl}" });
+				}
+			}
 
 			if (details.m_eResult == EResult.k_EResultFileNotFound)
 			{

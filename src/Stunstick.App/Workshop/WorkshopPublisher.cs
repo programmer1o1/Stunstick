@@ -364,6 +364,8 @@ internal static class WorkshopPublisher
 				visibility: request.Visibility,
 				tags: request.Tags,
 				steamPipePath: request.SteamPipePath,
+				extraPreviewFiles: request.ExtraPreviewFiles,
+				removePreviewIndexes: request.RemovePreviewIndexes,
 				progress: request.Progress,
 				output: request.Output,
 				cancellationToken: cancellationToken).ConfigureAwait(false);

@@ -26,5 +26,7 @@ public sealed record WorkshopPublishRequest(
 	bool StageCleanPayload = false,
 	uint VpkVersion = 1,
 	bool VpkIncludeMd5Sections = false,
-	bool VpkMultiFile = false
+	bool VpkMultiFile = false,
+	IReadOnlyList<string>? ExtraPreviewFiles = null,
+	IReadOnlyList<uint>? RemovePreviewIndexes = null
 );

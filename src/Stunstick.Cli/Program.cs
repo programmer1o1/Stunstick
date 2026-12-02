@@ -20,7 +20,7 @@ static int PrintUsage(TextWriter writer)
 	writer.WriteLine("  stunstick compile --qc <pathOrFolder> [--recursive] [--studiomdl <path>] [--game <dir>] [--steam-appid <id>] [--steam-root <dir>] [--wine-prefix <dir>] [--wine <cmd>] [--no-nop4] [--no-verbose] [--definebones] [--definebones-write-qci] [--definebones-qci <name>] [--definebones-overwrite-qci] [--definebones-modify-qc] [--opts <text>] [--copy-to <dir>] [--log]");
 	writer.WriteLine("  stunstick view --mdl <path> [--hlmv <path>] [--game <dir>] [--steam-appid <id>] [--steam-root <dir>] [--wine-prefix <dir>] [--wine <cmd>] [--replacement]");
 	writer.WriteLine("  stunstick download --id <idOrLink> --out <dir> [--appid <id>] [--steam-root <dir>] [--with-title] [--no-id] [--fetch-details] [--append-updated] [--keep-spaces] [--no-convert] [--overwrite] [--steamworks] [--steampipe <path>] [--steamcmd-fallback] [--steamcmd <path>] [--steamcmd-user <name>] [--steamcmd-install <dir>]");
-	writer.WriteLine("  stunstick publish --appid <id> --content <path> --preview <file> --title <text> --description <text> --change-note <text> [--published-id <id>] [--visibility <public|friends|private|unlisted>] [--tags <csv>] [--content-type <text>] [--content-tags <csv>] [--pack-vpk] [--steamworks] [--steampipe <path>] [--steamcmd-user <name>] [--vdf <path>] [--steamcmd <path>]");
+	writer.WriteLine("  stunstick publish --appid <id> --content <path> --preview <file> --title <text> --description <text> --change-note <text> [--published-id <id>] [--visibility <public|friends|private|unlisted>] [--tags <csv>] [--content-type <text>] [--content-tags <csv>] [--extra-preview <file>]... [--remove-preview <index>]... [--pack-vpk] [--steamworks] [--steampipe <path>] [--steamcmd-user <name>] [--vdf <path>] [--steamcmd <path>]");
 	writer.WriteLine("  stunstick delete --appid <id> --published-id <id> [--steampipe <path>]");
 	writer.WriteLine("  stunstick workshop list --appid <id> [--page <n>] [--steampipe <path>]");
 	writer.WriteLine("  stunstick workshop quota --appid <id> [--steampipe <path>]");
@@ -747,6 +747,28 @@ var cancellationToken = CancellationToken.None;
 			var vdfPath = GetOptionValue(args, "--vdf");
 			var steamCmdPath = GetOptionValue(args, "--steamcmd");
 
+			var extraPreviewFiles = new List<string>();
+			for (var i = 0; i < args.Length - 1; i++)
+			{
+				if (string.Equals(args[i], "--extra-preview", StringComparison.Ordinal))
+				{
+					extraPreviewFiles.Add(args[i + 1]);
+				}
+			}
+
+			var removePreviewIndexes = new List<uint>();
+			for (var i = 0; i < args.Length - 1; i++)
+			{
+				if (string.Equals(args[i], "--remove-preview", StringComparison.Ordinal))
+				{
+					if (!uint.TryParse(args[i + 1], out var removeIndex))
+					{
+						return PrintError("Invalid --remove-preview index.");
+					}
+					removePreviewIndexes.Add(removeIndex);
+				}
+			}
+
 			var result = await app.PublishWorkshopItemAsync(
 				new WorkshopPublishRequest(
 					AppId: appId,
@@ -767,7 +789,9 @@ var cancellationToken = CancellationToken.None;
 					SteamCmdPromptAsync: PromptSteamCmdAsync,
 					UseSteamworks: useSteamworks,
 					SteamPipePath: steamPipePath,
-					PackToVpkBeforeUpload: packVpk),
+					PackToVpkBeforeUpload: packVpk,
+					ExtraPreviewFiles: extraPreviewFiles.Count > 0 ? extraPreviewFiles : null,
+					RemovePreviewIndexes: removePreviewIndexes.Count > 0 ? removePreviewIndexes : null),
 				cancellationToken);
 
 			Console.WriteLine($"PublishedFileId: {result.PublishedFileId}");
