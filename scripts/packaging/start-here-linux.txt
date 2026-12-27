@@ -1,0 +1,13 @@
+Stunstick for Linux
+
+You do not need to install .NET. Stunstick needs a 64-bit Intel or AMD system with glibc 2.27 (2018) or newer.
+
+Extract the whole ZIP, then run "Stunstick" in the "desktop" folder.
+If nothing happens, make it executable first:  chmod +x desktop/Stunstick cli/stunstick
+A minimal system may also need these packages (names from Debian and Ubuntu):
+    libx11-6 libxext6 libxrandr2 libxi6 libxcursor1 libice6 libsm6 libfontconfig1
+
+The command line version is "stunstick" in the "cli" folder.
+To compile models with Windows tools you need Wine or Proton.
+
+Help, licenses and source code: https://github.com/programmer1o1/Stunstick

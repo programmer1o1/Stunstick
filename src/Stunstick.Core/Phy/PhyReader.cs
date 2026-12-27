@@ -199,7 +199,15 @@ public static class PhyReader
 		return edit is null && solids.Count == 0 && limits.Count == 0
 			? null
 			: new PhyCollisionMetadata(ReadNumber(edit, "totalmass"), ReadString(edit, "rootname"),
-				ReadString(edit, "concave") == "1", solids, limits, selfCollisions, pairs);
+				ReadString(edit, "concave") == "1", solids, limits, selfCollisions, pairs)
+			{
+				Text = text,
+				AnimatedFriction = root.TryGetObject("animatedfriction", out var friction)
+					? new PhyAnimatedFriction(ReadNumber(friction, "animfrictionmin") ?? 0, ReadNumber(friction, "animfrictionmax") ?? 0,
+						ReadNumber(friction, "animfrictiontimein") ?? 0, ReadNumber(friction, "animfrictiontimehold") ?? 0,
+						ReadNumber(friction, "animfrictiontimeout") ?? 0)
+					: null
+			};
 	}
 
 	private static int? ReadIndex(VdfObject block, string key) =>

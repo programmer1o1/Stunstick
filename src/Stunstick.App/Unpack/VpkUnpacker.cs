@@ -1,3 +1,4 @@
+using Stunstick.App.IO;
 using Stunstick.App.Progress;
 using Stunstick.Core.Vpk;
 using System.Buffers.Binary;
@@ -61,8 +62,7 @@ internal static class VpkUnpacker
 
 		var directoryFilePath = ResolveDirectoryFilePath(packagePath);
 
-		Directory.CreateDirectory(outputDirectory);
-		var outputRoot = EnsureTrailingSeparator(Path.GetFullPath(outputDirectory));
+		var outputRoot = PackageOutputPath.PrepareRoot(outputDirectory);
 
 		await using var directoryStream = new FileStream(
 			directoryFilePath,
@@ -99,20 +99,8 @@ internal static class VpkUnpacker
 				cancellationToken.ThrowIfCancellationRequested();
 				reporter.SetCurrentItem(entry.RelativePath);
 
-				var outputPathFileName = GetSafeOutputPath(outputRoot, entry.RelativePath, keepFullPath);
-				var outputPath = Path.GetDirectoryName(outputPathFileName);
-				if (!string.IsNullOrEmpty(outputPath))
-				{
-					Directory.CreateDirectory(outputPath);
-				}
-
-				await using var outputStream = new FileStream(
-					outputPathFileName,
-					FileMode.Create,
-					FileAccess.Write,
-					FileShare.None,
-					bufferSize: 1024 * 256,
-					useAsync: true);
+				await using var output = new StagedOutputFile(PackageOutputPath.Resolve(outputRoot, entry.RelativePath, keepFullPath));
+				var outputStream = output.Stream;
 
 				uint crc = 0;
 				if (verifyCrc32)
@@ -224,6 +212,8 @@ internal static class VpkUnpacker
 						throw new InvalidDataException($"CRC32 mismatch for \"{entry.RelativePath}\" (expected 0x{entry.Crc32:x8}, got 0x{crc:x8}).");
 					}
 				}
+
+				await output.CommitAsync();
 			}
 
 			reporter.Complete();
@@ -353,38 +343,5 @@ internal static class VpkUnpacker
 
 		var archiveFileName = $"{prefix}_{archiveIndex:000}{extension}";
 		return Path.Combine(directoryPath, archiveFileName);
-	}
-
-	private static string EnsureTrailingSeparator(string path)
-	{
-		if (string.IsNullOrEmpty(path))
-		{
-			return path;
-		}
-
-		return path.EndsWith(Path.DirectorySeparatorChar) ? path : path + Path.DirectorySeparatorChar;
-	}
-
-	private static string GetSafeOutputPath(string outputRootDirectory, string vpkRelativePath, bool keepFullPath)
-	{
-		var relativeForOutput = keepFullPath
-			? vpkRelativePath
-			: Path.GetFileName(vpkRelativePath);
-
-		var normalizedRelativePath = (relativeForOutput ?? string.Empty).Replace('/', Path.DirectorySeparatorChar);
-		normalizedRelativePath = normalizedRelativePath.TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-
-		var candidate = Path.GetFullPath(Path.Combine(outputRootDirectory, normalizedRelativePath));
-
-		var comparison = OperatingSystem.IsWindows()
-			? StringComparison.OrdinalIgnoreCase
-			: StringComparison.Ordinal;
-
-		if (!candidate.StartsWith(outputRootDirectory, comparison))
-		{
-			throw new InvalidDataException($"Refusing to write outside output directory: \"{vpkRelativePath}\".");
-		}
-
-		return candidate;
 	}
 }

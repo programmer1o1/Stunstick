@@ -77,6 +77,12 @@ internal static class MdlCollisionQcWriter
 					}
 				}
 
+				if (metadata.AnimatedFriction is { } friction)
+				{
+					await writer.WriteLineAsync($"    $animatedfriction {Format(friction.Minimum)} {Format(friction.Maximum)} " +
+						$"{Format(friction.TimeIn)} {Format(friction.TimeHold)} {Format(friction.TimeOut)}");
+				}
+
 				if (metadata.SelfCollisions is false)
 				{
 					await writer.WriteLineAsync("    $noselfcollisions");
@@ -95,6 +101,16 @@ internal static class MdlCollisionQcWriter
 		}
 
 		await writer.WriteLineAsync("}");
+
+		// Everything else, such as the pieces that a prop breaks into.
+		var otherText = MdlQcDataWriter.FormatKeyValues(metadata?.Text ?? string.Empty, string.Empty,
+			"solid", "ragdollconstraint", "collisionrules", "animatedfriction", "editparams");
+		if (otherText.Length > 0)
+		{
+			await writer.WriteLineAsync();
+			await writer.WriteLineAsync(options.QcUseMixedCaseForKeywords ? "$CollisionText" : "$collisiontext");
+			await writer.WriteAsync(otherText);
+		}
 
 		Task WriteNumberAsync(string option, double? value) =>
 			value is double number ? writer.WriteLineAsync($"    {option} {Format(number)}") : Task.CompletedTask;

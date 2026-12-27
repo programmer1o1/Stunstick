@@ -22,5 +22,6 @@ public sealed record PackRequest(
 	IProgress<StunstickProgress>? Progress = null,
 	bool WriteLogFile = false,
 	string? DirectOptions = null,
-	bool IgnoreWhitelistWarnings = false
+	bool IgnoreWhitelistWarnings = false,
+	Action<string>? ReportWarning = null
 );

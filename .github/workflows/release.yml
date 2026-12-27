@@ -1,143 +1,144 @@
-name: Release (experimental)
+name: Release
 
+# A tag such as v0.3.0 or v0.3.0-experimental makes a release. A version with a "-" becomes a prerelease.
+# Started by hand, it does everything except the release. The packages are then attached to the run.
 on:
   push:
-    tags:
-      - "v*"
-      - "experimental*"
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build-pack:
-    name: Build & package (${{ matrix.rid }})
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Test
+        run: dotnet test Stunstick.CrossPlatform.sln -c Release
+
+  package:
+    name: Package
+    runs-on: macos-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Choose the version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(sed -n 's:.*<VersionPrefix[^>]*>\(.*\)</VersionPrefix>.*:\1:p' Directory.Build.props)-dev.$GITHUB_RUN_NUMBER"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build the bundled StudioMDL and vphysics
+        run: bash scripts/toolchain/build_studiomdl.sh
+
+      # macOS can build the packages for every platform. The other platforms cannot sign the macOS app.
+      - name: Build the packages
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          for rid in osx-arm64 osx-x64 linux-x64 win-x64; do
+            bash scripts/packaging/package.sh "$rid" "$VERSION" "$PWD/dist"
+          done
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: dist/*.zip
+          if-no-files-found: error
+
+  smoke-test:
+    name: Try the package (${{ matrix.rid }})
+    needs: package
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            rid: linux-x64
-          - os: windows-latest
-            rid: win-x64
-          - os: macos-latest
-            rid: osx-x64
-          - os: macos-latest
-            rid: osx-arm64
+          - { os: ubuntu-latest, rid: linux-x64 }
+          - { os: windows-latest, rid: win-x64 }
+          - { os: macos-latest, rid: osx-arm64 }
+          - { os: macos-15-intel, rid: osx-x64 }
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Setup .NET 8
-        uses: actions/setup-dotnet@v4
+      - name: Download the packages
+        uses: actions/download-artifact@v8
         with:
-          dotnet-version: 8.0.x
+          name: packages
+          path: dist
 
-      - name: Restore
-        run: dotnet restore Stunstick.CrossPlatform.sln
-
-      - name: Test
-        run: dotnet test Stunstick.CrossPlatform.sln -c Release --no-restore
-
-      - name: Build bundled StudioMDL and vphysics on macOS
-        if: runner.os == 'macOS'
-        run: bash scripts/toolchain/build_studiomdl.sh
-
-      - name: Publish (CLI + Desktop + SteamPipe)
-        shell: pwsh
+      - name: Try the command line program and start the app
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
         run: |
-          $ErrorActionPreference = "Stop"
-
-          $tag = "${{ github.ref_name }}"
-          $rid = "${{ matrix.rid }}"
-          $versionTag = $tag
-          if ($versionTag.StartsWith("v")) { $versionTag = $versionTag.Substring(1) }
-          $versionBase = $versionTag.Split("-")[0]
-          $parts = $versionBase.Split(".")
-          while ($parts.Length -lt 4) { $parts += "0" }
-          if ($parts.Length -gt 4) { $parts = $parts[0..3] }
-          $assemblyVersion = ($parts -join ".")
-          $versionArgs = @(
-            "/p:Version=$versionTag",
-            "/p:InformationalVersion=$versionTag",
-            "/p:AssemblyVersion=$assemblyVersion",
-            "/p:FileVersion=$assemblyVersion"
-          )
-
-          New-Item -ItemType Directory -Force out | Out-Null
-          New-Item -ItemType Directory -Force dist | Out-Null
-          New-Item -ItemType Directory -Force staging | Out-Null
-
-          dotnet publish src/Stunstick.Cli -c Release -r $rid --self-contained false -o out/cli @versionArgs
-          dotnet publish src/Stunstick.Desktop -c Release -r $rid --self-contained false -o out/desktop @versionArgs
-          dotnet publish src/Stunstick.SteamPipe -c Release -r $rid --self-contained false -o out/steampipe @versionArgs
-
-          # SteamPipe helper must be next to the CLI/Desktop executables for Workshop features.
-          Copy-Item -Force -Recurse out/steampipe/* out/cli/
-          Copy-Item -Force -Recurse out/steampipe/* out/desktop/
-
-          # Help resources (local fallback before opening GitHub URLs).
-          Copy-Item -Force README.md, CROSS_PLATFORM.md, parity.md, FAQ.md, LICENSE.txt out/desktop/
-          New-Item -ItemType Directory -Force out/desktop/docs/images, out/desktop/tools/studiomdl | Out-Null
-          Copy-Item -Force docs/images/* out/desktop/docs/images/
-          Copy-Item -Force tools/studiomdl/README.md out/desktop/tools/studiomdl/
-
-          $root = "staging/Stunstick-$tag-$rid"
-          if (Test-Path $root) { Remove-Item -Recurse -Force $root }
-          New-Item -ItemType Directory -Force $root | Out-Null
-
-          Copy-Item -Force -Recurse out/cli $root/
-          Copy-Item -Force -Recurse out/desktop $root/
-
-          $zipPath = "dist/Stunstick-$tag-$rid.zip"
-          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-          if ($IsMacOS) {
-            foreach ($app in @("cli", "desktop")) {
-              $toolDir = "$root/$app/tools/studiomdl/bin"
-              foreach ($file in @("studiomdl", "libvphysics.dylib", "vphysics-LICENSE.txt")) {
-                if (-not (Test-Path "$toolDir/$file" -PathType Leaf)) { throw "Missing $toolDir/$file" }
-              }
-              & /bin/test -x "$toolDir/studiomdl"
-              if ($LASTEXITCODE -ne 0) { throw "StudioMDL is not executable in $app" }
-              & /usr/bin/lipo "$toolDir/studiomdl" -verify_arch x86_64
-              if ($LASTEXITCODE -ne 0) { throw "Invalid StudioMDL architecture in $app" }
-              & /usr/bin/lipo "$toolDir/libvphysics.dylib" -verify_arch x86_64
-              if ($LASTEXITCODE -ne 0) { throw "Invalid vphysics architecture in $app" }
-            }
-            & /usr/bin/ditto -c -k --keepParent $root $zipPath
-            if ($LASTEXITCODE -ne 0) { throw "Could not create the macOS release archive" }
-          } else {
-            Compress-Archive -Path $root -DestinationPath $zipPath
-          }
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: stunstick-${{ matrix.rid }}
-          path: dist/*.zip
+          name="Stunstick-v$VERSION-${{ matrix.rid }}"
+          unzip -q "dist/$name.zip" -d unpacked
+          package="$PWD/unpacked/$name"
+          case "$RUNNER_OS" in
+            Linux)
+              bash scripts/packaging/smoke-test.sh "$VERSION" "$package/cli/stunstick"
+              sudo apt-get update -q && sudo apt-get install -yq xvfb libx11-6 libxext6 libxrandr2 libxi6 libxcursor1 libice6 libsm6 libfontconfig1
+              xvfb-run -a bash scripts/packaging/smoke-test-desktop.sh "$package/desktop/Stunstick" ;;
+            Windows)
+              bash scripts/packaging/smoke-test.sh "$VERSION" "$package/cli/stunstick.exe"
+              bash scripts/packaging/smoke-test-desktop.sh "$package/desktop/Stunstick.exe" ;;
+            macOS)
+              bash scripts/packaging/smoke-test.sh "$VERSION" "$package/cli/stunstick"
+              bash scripts/packaging/smoke-test-desktop.sh "$package/Stunstick.app/Contents/MacOS/Stunstick" ;;
+          esac
 
   release:
-    name: Create GitHub Release
+    name: Create the GitHub release
     runs-on: ubuntu-latest
-    needs: build-pack
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: [test, package, smoke-test]
+    if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
 
     steps:
-      - name: Download artifacts
-        uses: actions/download-artifact@v4
+      - name: Download the packages
+        uses: actions/download-artifact@v8
         with:
+          name: packages
           path: dist
-          pattern: stunstick-*
-          merge-multiple: true
 
-      - name: Create prerelease (experimental)
-        uses: softprops/action-gh-release@v2
+      - name: Create the release
+        uses: softprops/action-gh-release@v3
         with:
-          prerelease: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           files: dist/*.zip

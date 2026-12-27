@@ -209,7 +209,7 @@ public static class ToolchainDiscovery
 
 	public static string? FindBundledStudioMdlPath(string? baseDirectory = null)
 	{
-		var baseDir = string.IsNullOrWhiteSpace(baseDirectory) ? AppContext.BaseDirectory : baseDirectory;
+		var baseDir = string.IsNullOrWhiteSpace(baseDirectory) ? AppInfo.ResourceDirectory : baseDirectory;
 		if (string.IsNullOrWhiteSpace(baseDir))
 		{
 			return null;
@@ -260,7 +260,7 @@ public static class ToolchainDiscovery
 			return null;
 		}
 
-		var baseDir = string.IsNullOrWhiteSpace(baseDirectory) ? AppContext.BaseDirectory : baseDirectory;
+		var baseDir = string.IsNullOrWhiteSpace(baseDirectory) ? AppInfo.ResourceDirectory : baseDirectory;
 		if (string.IsNullOrWhiteSpace(baseDir))
 		{
 			return null;

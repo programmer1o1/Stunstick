@@ -50,8 +50,13 @@ cleanup() {
 trap cleanup EXIT
 
 configure_args=(-DCMAKE_BUILD_TYPE="$build_type" -DSTUDIOMDL_REQUIRE_32BIT=OFF)
-if [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
-  configure_args+=(-DCMAKE_OSX_ARCHITECTURES=x86_64)
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  # Without this, the compiler needs the macOS version of the computer that built it.
+  # package.sh checks that this is the version in scripts/packaging/Info.plist.
+  configure_args+=(-DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}")
+  if [[ "$(uname -m)" == "arm64" ]]; then
+    configure_args+=(-DCMAKE_OSX_ARCHITECTURES=x86_64)
+  fi
 fi
 
 cmake -S "$mdlforge_root" -B "$build_dir" "${configure_args[@]}"

@@ -64,11 +64,6 @@ public static class LzmaDecompressor
 
 		var properties = ReadExactBytes(input, 5);
 		var outSize = ReadInt64LittleEndian(input);
-		if (outSize < 0)
-		{
-			throw new NotSupportedException("LZMA streams with unknown uncompressed size are not supported.");
-		}
-
 		var inSize = input.CanSeek ? Math.Max(0, input.Length - input.Position) : -1;
 
 		var decoder = new SevenZip.Compression.LZMA.Decoder();
@@ -247,7 +242,6 @@ internal static class SevenZip
 
 				private readonly LiteralDecoder literalDecoder = new();
 
-				private readonly uint[] posSlotDecoder = new uint[Base.KNumLenToPosStates];
 				private readonly RangeCoderBitTreeDecoder[] posSlotDecoders = new RangeCoderBitTreeDecoder[Base.KNumLenToPosStates];
 				private readonly RangeCoderBitDecoder[] posDecoders = new RangeCoderBitDecoder[Base.KNumFullDistances - Base.KEndPosModelIndex];
 				private readonly RangeCoderBitTreeDecoder posAlignDecoder = new(Base.KNumAlignBits);
@@ -334,24 +328,28 @@ internal static class SevenZip
 					var rep3 = 0u;
 
 					long nowPos64 = 0;
-					long outSize64 = outSize;
-					if (outSize64 < 0)
-					{
-						throw new NotSupportedException("Unknown output size is not supported.");
-					}
+					long nextProgress = 0;
 
 					var decoder = new RangeCoder.Decoder();
 					decoder.Init(inStream);
 
-					while (nowPos64 < outSize64)
+					// Streams that do not record their size (a negative value here) end with a marker instead.
+					while (outSize < 0 || nowPos64 < outSize)
 					{
-						progress?.SetProgress(inStream.CanSeek ? inStream.Position : inSize, nowPos64);
+						if (nowPos64 >= nextProgress)
+						{
+							progress?.SetProgress(inStream.CanSeek ? inStream.Position : inSize, nowPos64);
+							nextProgress = nowPos64 + Base.KProgressInterval;
+						}
 
 						var posState = (uint)nowPos64 & posStateMask;
 						if (isMatchDecoders[(state << Base.KNumPosStatesBitsMax) + posState].Decode(decoder) == 0)
 						{
 							var prevByte = outWindow.GetByte(0);
-							var decoded = literalDecoder.Decode(decoder, (uint)nowPos64, prevByte, outWindow.GetByte(rep0));
+							// The byte at the last match distance only helps to predict a literal that follows a match.
+							var decoded = Base.StateIsLiteral(state)
+								? literalDecoder.DecodeNormal(decoder, (uint)nowPos64, prevByte)
+								: literalDecoder.DecodeWithMatchByte(decoder, (uint)nowPos64, prevByte, outWindow.GetByte(rep0));
 							outWindow.PutByte(decoded);
 							state = Base.StateUpdateChar(state);
 							nowPos64++;
@@ -428,6 +426,11 @@ internal static class SevenZip
 							}
 						}
 
+						if (rep0 == Base.KEndMarkerDistance && outSize < 0)
+						{
+							break;
+						}
+
 						if (rep0 >= nowPos64 || rep0 >= dictionarySizeCheck)
 						{
 							throw new InvalidDataException("Invalid LZMA data (bad distance).");
@@ -491,9 +494,13 @@ internal static class SevenZip
 				public const int KNumLitPosStatesBitsMax = 4;
 				public const int KNumLitContextBitsMax = 8;
 				public const int KNumPosStatesBitsMax = 4;
-				public const int KNumPosStatesBitsMaxMask = (1 << KNumPosStatesBitsMax) - 1;
+				public const int KNumPosStatesMax = 1 << KNumPosStatesBitsMax;
+				public const uint KEndMarkerDistance = 0xFFFFFFFF;
+				public const long KProgressInterval = 1 << 20;
 
 				public static uint StateInit() => 0;
+
+				public static bool StateIsLiteral(uint index) => index < 7;
 
 				public static uint StateUpdateChar(uint index)
 				{
@@ -606,8 +613,8 @@ internal static class SevenZip
 			{
 				private RangeCoderBitDecoder choice;
 				private RangeCoderBitDecoder choice2;
-				private readonly RangeCoderBitTreeDecoder[] lowCoder = new RangeCoderBitTreeDecoder[Base.KNumPosStatesBitsMax];
-				private readonly RangeCoderBitTreeDecoder[] midCoder = new RangeCoderBitTreeDecoder[Base.KNumPosStatesBitsMax];
+				private readonly RangeCoderBitTreeDecoder[] lowCoder = new RangeCoderBitTreeDecoder[Base.KNumPosStatesMax];
+				private readonly RangeCoderBitTreeDecoder[] midCoder = new RangeCoderBitTreeDecoder[Base.KNumPosStatesMax];
 				private readonly RangeCoderBitTreeDecoder highCoder = new(8);
 
 				private uint numPosStates;
@@ -678,7 +685,7 @@ internal static class SevenZip
 					coders = new Decoder2[numStates];
 					for (uint i = 0; i < numStates; i++)
 					{
-						coders[i].Create();
+						coders[i] = new Decoder2();
 					}
 				}
 
@@ -696,19 +703,19 @@ internal static class SevenZip
 					return ((pos & posMask) << numPrevBits) + (uint)(prevByte >> (8 - numPrevBits));
 				}
 
-				public byte Decode(RangeCoder.Decoder decoder, uint pos, byte prevByte, byte matchByte)
+				public byte DecodeNormal(RangeCoder.Decoder decoder, uint pos, byte prevByte)
+				{
+					return coders[GetState(pos, prevByte)].DecodeNormal(decoder);
+				}
+
+				public byte DecodeWithMatchByte(RangeCoder.Decoder decoder, uint pos, byte prevByte, byte matchByte)
 				{
 					return coders[GetState(pos, prevByte)].DecodeWithMatchByte(decoder, matchByte);
 				}
 
 				private sealed class Decoder2
 				{
-					private RangeCoderBitDecoder[] decoders = Array.Empty<RangeCoderBitDecoder>();
-
-					public void Create()
-					{
-						decoders = new RangeCoderBitDecoder[0x300];
-					}
+					private readonly RangeCoderBitDecoder[] decoders = new RangeCoderBitDecoder[0x300];
 
 					public void Init()
 					{
@@ -716,6 +723,18 @@ internal static class SevenZip
 						{
 							decoders[i].Init();
 						}
+					}
+
+					public byte DecodeNormal(RangeCoder.Decoder decoder)
+					{
+						uint symbol = 1;
+						do
+						{
+							symbol = (symbol << 1) | decoders[symbol].Decode(decoder);
+						}
+						while (symbol < 0x100);
+
+						return (byte)symbol;
 					}
 
 					public byte DecodeWithMatchByte(RangeCoder.Decoder decoder, byte matchByte)

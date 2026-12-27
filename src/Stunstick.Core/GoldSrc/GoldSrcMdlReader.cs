@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Text;
+using Stunstick.Core.Mdl;
 
 namespace Stunstick.Core.GoldSrc;
 
@@ -41,7 +42,7 @@ public static class GoldSrcMdlReader
 		var id = reader.ReadUInt32();
 		if (id != Idst)
 		{
-			throw new NotSupportedException("Unsupported MDL (expected IDST signature).");
+			throw new NotSupportedException(MdlConstants.DescribeUnsupportedSignature(id));
 		}
 
 		var version = reader.ReadInt32();

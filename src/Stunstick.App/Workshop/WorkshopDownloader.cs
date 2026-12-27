@@ -411,7 +411,7 @@ internal static class WorkshopDownloader
 			Details: details);
 	}
 
-	private static async Task<string> MaybeConvertDownloadedFileAsync(WorkshopDownloadRequest request, uint appId, string outputFile, CancellationToken cancellationToken)
+	internal static async Task<string> MaybeConvertDownloadedFileAsync(WorkshopDownloadRequest request, uint appId, string outputFile, CancellationToken cancellationToken)
 	{
 		if (!request.ConvertToExpectedFileOrFolder)
 		{
@@ -467,9 +467,9 @@ internal static class WorkshopDownloader
 		}
 
 		var gmaPath = GetDecompressedGmaPath(fullPath);
+		var stagingPath = Path.Combine(Path.GetDirectoryName(gmaPath)!, $".{Path.GetRandomFileName()}.tmp");
 		try
 		{
-			EnsureOutputDoesNotExist(gmaPath, request.OverwriteExisting);
 
 			var reporter = new ProgressReporter(request.Progress, operation: "Workshop Download", totalBytes: new FileInfo(fullPath).Length);
 			reporter.SetCurrentItem(Path.GetFileName(fullPath));
@@ -486,7 +486,9 @@ internal static class WorkshopDownloader
 				}
 			});
 
-			await LzmaDecompressor.DecompressFileAsync(fullPath, gmaPath, cancellationToken, lzmaProgress).ConfigureAwait(false);
+			await LzmaDecompressor.DecompressFileAsync(fullPath, stagingPath, cancellationToken, lzmaProgress).ConfigureAwait(false);
+			EnsureOutputDoesNotExist(gmaPath, request.OverwriteExisting);
+			File.Move(stagingPath, gmaPath);
 			reporter.Complete();
 
 			try
@@ -499,19 +501,23 @@ internal static class WorkshopDownloader
 
 			return gmaPath;
 		}
-		catch
+		catch (Exception ex)
 		{
 			try
 			{
-				if (File.Exists(gmaPath))
-				{
-					File.Delete(gmaPath);
-				}
+				File.Delete(stagingPath);
 			}
 			catch
 			{
 			}
 
+			if (ex is OperationCanceledException)
+			{
+				throw;
+			}
+
+			request.Progress?.Report(new StunstickProgress(
+				"Workshop Download", 0, 0, Message: $"Kept the compressed download because it could not be decompressed: {ex.Message}"));
 			return outputFile;
 		}
 	}

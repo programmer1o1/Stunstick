@@ -108,7 +108,7 @@ public static class VpkDirectoryReader
 						reader.BaseStream.Seek(preloadBytes, SeekOrigin.Current);
 					}
 
-					var relativePath = BuildRelativePath(directoryPath, fileName, extension);
+					var relativePath = VpkEntryPath.Combine(directoryPath, fileName, extension);
 					entries.Add(new VpkEntry(
 						RelativePath: relativePath,
 						Crc32: crc32,
@@ -122,17 +122,6 @@ public static class VpkDirectoryReader
 		}
 
 		return entries;
-	}
-
-	private static string BuildRelativePath(string directoryPath, string fileName, string extension)
-	{
-		var file = $"{fileName}.{extension}";
-		if (directoryPath == " ")
-		{
-			return file;
-		}
-
-		return $"{directoryPath}/{file}";
 	}
 
 	private static string ReadNullTerminatedString(BinaryReader reader, Encoding encoding)

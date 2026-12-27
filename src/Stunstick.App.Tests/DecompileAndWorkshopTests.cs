@@ -361,7 +361,7 @@ public class DecompileAndWorkshopTests
 				var corrective = Assert.Single(Directory.GetFiles(modelOutput, "*_corrective_animation.smd", SearchOption.AllDirectories));
 				var name = Path.GetFileNameWithoutExtension(corrective);
 				Assert.Contains($"subtract \"{name}\" 0", qc, StringComparison.Ordinal);
-				Assert.Matches("(?im)^\\$sequence \"walk\" .* loop delta$", qc.ReplaceLineEndings("\n"));
+				Assert.Matches("(?im)^\\$sequence \"walk\" .* loop delta( \\{)?$", qc.ReplaceLineEndings("\n"));
 				Assert.Contains("0 0 0 0 0 0 0", await File.ReadAllTextAsync(corrective), StringComparison.Ordinal);
 			}
 			else
@@ -663,6 +663,7 @@ public class DecompileAndWorkshopTests
 		{
 			modelOutput,
 			"body",
+			WriteEmptyMdl(modelOutput),
 			model,
 			vtx,
 			null, // physics
@@ -683,5 +684,12 @@ public class DecompileAndWorkshopTests
 		Assert.Contains("body", qc, StringComparison.OrdinalIgnoreCase);
 		Assert.Contains("    blank", qc, StringComparison.OrdinalIgnoreCase);
 		Assert.DoesNotContain("ref_bodypart0_model1_lod0.smd", qc, StringComparison.OrdinalIgnoreCase);
+	}
+
+	private static string WriteEmptyMdl(string folder)
+	{
+		var path = Path.Combine(folder, "body.mdl");
+		File.WriteAllBytes(path, new byte[408]);
+		return path;
 	}
 }

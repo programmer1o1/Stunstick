@@ -215,11 +215,7 @@ public:
 		CPhysCollide_Impl *collide = CPhysCollide_Impl::Build( items.data(), static_cast<int>( items.size() ) );
 		if ( collide != nullptr && params.buildDragAxisAreas )
 		{
-			// Proper drag-axis computation would project each convex onto the
-			// three OBB axes and sum the projected areas. Valve's default when
-			// the flag is off is (1,1,1); we keep that as a conservative
-			// fallback and leave precise projection for a future pass.
-			collide->orthographicAreas.Init( 1.0f, 1.0f, 1.0f );
+			collide->orthographicAreas = collide->ComputeOrthographicAreas();
 		}
 		return AsOpaque( collide );
 	}

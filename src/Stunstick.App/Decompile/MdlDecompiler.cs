@@ -441,7 +441,7 @@ internal static class MdlDecompiler
 
 			if (options.WriteQcFile && (vtx is not null || model.BodyParts.Count == 0))
 			{
-				await WriteQcAsync(modelOutputFolder, modelName, model, vtx, exportedPhysics, proceduralBonesVrdFileName, options, animationSmdRelativePathFileNames, vtaResult, cancellationToken);
+				await WriteQcAsync(modelOutputFolder, modelName, mdlPath, model, vtx, exportedPhysics, proceduralBonesVrdFileName, options, animationSmdRelativePathFileNames, vtaResult, cancellationToken);
 			}
 
 			if (options.WriteDeclareSequenceQciFile)
@@ -761,6 +761,7 @@ internal static class MdlDecompiler
 	private static async Task WriteQcAsync(
 		string modelOutputFolder,
 		string modelFileNamePrefix,
+		string mdlPath,
 		MdlModel model,
 		VtxFile? vtx,
 		PhyFile? physics,
@@ -776,6 +777,9 @@ internal static class MdlDecompiler
 		await using var writer = new StreamWriter(stream);
 
 		await DecompileFormat.WriteHeaderCommentAsync(writer, options);
+
+		var qcData = MdlQcDataReader.Read(mdlPath, model, MdlAnimationSmdWriter.FindAniPath(mdlPath, model.Header));
+		var qcDataWriter = qcData is null ? null : new MdlQcDataWriter(model, qcData, options);
 
 		var modelName = string.IsNullOrWhiteSpace(model.Header.Name)
 			? Path.GetFileName(model.SourcePath)
@@ -799,8 +803,6 @@ internal static class MdlDecompiler
 		{
 			await writer.WriteLineAsync($"{(options.QcUseMixedCaseForKeywords ? "$CDMaterials" : "$cdmaterials")} \"{texturePath.Replace("\"", "'")}\"");
 		}
-
-		await WriteTextureGroupAsync(writer, model, options, cancellationToken);
 
 		if (options.QcIncludeDefineBoneLines)
 		{
@@ -889,6 +891,10 @@ internal static class MdlDecompiler
 			await WriteFlexGroupAsync(writer, model, vtaResult, indent: string.Empty, cancellationToken);
 		}
 
+		// StudioMDL only accepts skins after the meshes that use their materials.
+		await WriteTextureGroupAsync(writer, model, options, cancellationToken);
+		await writer.WriteAsync(qcDataWriter?.GetModelCommands());
+
 		if ((model.Header.Flags & MdlConstants.StudioHdrFlagsStaticProp) == 0)
 		{
 			if (model.IkChains.Count > 0)
@@ -905,9 +911,17 @@ internal static class MdlDecompiler
 				}
 			}
 
+			if (qcDataWriter is not null)
+			{
+				await WriteLinesAsync(writer, qcDataWriter.GetSharedAnimationCommands());
+			}
 		}
 
-		await WriteSequencesAsync(writer, modelOutputFolder, model, options, animationSmdRelativePathFileNames, cancellationToken);
+		await WriteSequencesAsync(writer, modelOutputFolder, model, qcDataWriter, options, animationSmdRelativePathFileNames, cancellationToken);
+		if (qcDataWriter is not null)
+		{
+			await WriteLinesAsync(writer, qcDataWriter.GetIncludeModelCommands());
+		}
 
 		if (physics is not null)
 		{
@@ -917,10 +931,26 @@ internal static class MdlDecompiler
 		await writer.FlushAsync();
 	}
 
+	/// <summary>Writes the lines after an empty one, or nothing when there are none.</summary>
+	private static async Task WriteLinesAsync(StreamWriter writer, IEnumerable<string> lines)
+	{
+		var isFirst = true;
+		foreach (var line in lines)
+		{
+			if (isFirst)
+			{
+				await writer.WriteLineAsync();
+				isFirst = false;
+			}
+			await writer.WriteLineAsync(line);
+		}
+	}
+
 	private static async Task WriteSequencesAsync(
 		StreamWriter writer,
 		string modelOutputFolder,
 		MdlModel model,
+		MdlQcDataWriter? qcData,
 		DecompileOptions options,
 		IReadOnlyDictionary<int, string>? animationPaths,
 		CancellationToken cancellationToken)
@@ -935,6 +965,7 @@ internal static class MdlDecompiler
 			var weightListKeyword = options.QcUseMixedCaseForKeywords ? "$WeightList" : "$weightlist";
 			var weightLists = await WriteSequenceWeightListsAsync(writer, model.Bones, exportedSequences, weightListKeyword, cancellationToken);
 			var correctiveOptions = new Dictionary<int, string>();
+			var correctiveLines = new List<string>();
 			var rootBones = model.Bones.Where(bone => bone.ParentIndex == -1).Select(bone => bone.Index).ToHashSet();
 			var usedNames = model.SequenceDescs.Select(sequence => QuoteQcValue(GetSequenceName(sequence)))
 				.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -956,7 +987,7 @@ internal static class MdlDecompiler
 						}
 
 						var name = ReserveAnimationName(Path.GetFileNameWithoutExtension(correctivePath), index);
-						await writer.WriteLineAsync($"{animationKeyword} {QuoteQcValue(name)} {QuoteQcValue(correctivePath)}");
+						correctiveLines.Add($"{animationKeyword} {QuoteQcValue(name)} {QuoteQcValue(correctivePath)}");
 						var subtract = (sequence.Flags & MdlConstants.StudioSequencePost) != 0 ? "subtract" : "presubtract";
 						correctiveOptions.Add(index, $"{subtract} {QuoteQcValue(name)} 0");
 					}
@@ -965,6 +996,8 @@ internal static class MdlDecompiler
 
 			var useNamedAnimations = correctiveOptions.Count > 0 || weightLists.Count > 0 || exportedSequences.Any(seq => seq.AnimDescIndexes.Count > 1);
 			var animationNames = new Dictionary<(int Index, string? WeightList), string>();
+			var exportedIndexes = exportedSequences.Select(sequence => sequence.Index).ToHashSet();
+			var firstAnimations = exportedSequences.Select(sequence => (int)sequence.AnimDescIndexes[0]).ToHashSet();
 			if (useNamedAnimations)
 			{
 				// StudioMDL merges the animations' weights to get the sequence weights.
@@ -980,24 +1013,50 @@ internal static class MdlDecompiler
 					var fpsOption = GetAnimationFpsOption(model, index);
 					var loopOption = animation is not null &&
 						(animation.Flags & MdlConstants.StudioSequenceLooping) != 0 ? " loop" : string.Empty;
+					// StudioMDL places the collision model with the first animation, so that one has to stay the first.
+					if (animationNames.Count > 0 || correctiveOptions.ContainsKey(index))
+					{
+						await WriteCorrectiveLinesAsync();
+					}
 					foreach (var weightList in animationWeights[index].Distinct().DefaultIfEmpty())
 					{
 						var name = ReserveAnimationName(animation?.Name, index);
 						animationNames.Add((index, weightList), name);
 						await WriteAnimationCommandAsync(writer,
 							$"{animationKeyword} {QuoteQcValue(name)} {QuoteQcValue(path)}{fpsOption}{loopOption}",
-							animation, correctiveOptions.GetValueOrDefault(index), weightList);
+							animation, correctiveOptions.GetValueOrDefault(index), weightList, GetIkOptions(index));
 					}
 				}
+				await WriteCorrectiveLinesAsync();
 			}
 
-			foreach (var sequence in exportedSequences)
+			async Task WriteCorrectiveLinesAsync()
+			{
+				foreach (var line in correctiveLines)
+				{
+					await writer.WriteLineAsync(line);
+				}
+				correctiveLines.Clear();
+			}
+
+			foreach (var sequence in model.SequenceDescs)
 			{
 				cancellationToken.ThrowIfCancellationRequested();
+				if (!exportedIndexes.Contains(sequence.Index))
+				{
+					if ((sequence.Flags & MdlConstants.StudioSequenceOverride) != 0)
+					{
+						await writer.WriteLineAsync();
+						await writer.WriteLineAsync($"{(options.QcUseMixedCaseForKeywords ? "$DeclareSequence" : "$declaresequence")} {QuoteQcValue(GetSequenceName(sequence))}");
+					}
+					continue;
+				}
+
 				var firstIndex = sequence.AnimDescIndexes[0];
 				var weightList = weightLists.GetValueOrDefault(sequence.Index);
 				var sequenceLine = $"{sequenceKeyword} {QuoteQcValue(GetSequenceName(sequence))}";
 				var loopOption = (sequence.Flags & MdlConstants.StudioSequenceLooping) != 0 ? " loop" : string.Empty;
+				var sequenceOptions = qcData?.GetSequenceOptions(sequence, exportedIndexes) ?? [];
 				var deltaOption = (sequence.Flags & MdlConstants.StudioSequenceDelta) == 0 ? string.Empty
 					: (sequence.Flags & MdlConstants.StudioSequencePost) != 0 ? " delta" : " predelta";
 				await writer.WriteLineAsync();
@@ -1026,6 +1085,11 @@ internal static class MdlDecompiler
 						await writer.WriteLineAsync("   " + deltaOption);
 					}
 
+					foreach (var option in sequenceOptions)
+					{
+						await writer.WriteLineAsync("    " + option);
+					}
+
 					await writer.WriteLineAsync("}");
 				}
 				else
@@ -1034,11 +1098,14 @@ internal static class MdlDecompiler
 					var fpsOption = useNamedAnimations ? string.Empty : GetAnimationFpsOption(model, firstIndex);
 					await WriteAnimationCommandAsync(writer,
 						$"{sequenceLine} {QuoteQcValue(animation)}{fpsOption}{loopOption}{deltaOption}",
-						useNamedAnimations ? null : model.AnimationDescs.ElementAtOrDefault(firstIndex));
+						useNamedAnimations ? null : model.AnimationDescs.ElementAtOrDefault(firstIndex),
+						otherOptions: useNamedAnimations ? sequenceOptions : GetIkOptions(firstIndex).Concat(sequenceOptions));
 				}
 
 				wroteSequence = true;
 			}
+
+			IEnumerable<string> GetIkOptions(int index) => qcData?.GetIkOptions(index, firstAnimations.Contains(index)) ?? [];
 
 			string ReserveAnimationName(string? name, int index)
 			{
@@ -1057,17 +1124,18 @@ internal static class MdlDecompiler
 			}
 		}
 
-		if (!wroteSequence)
+		// A model without any sequences needs one, unless it takes them from another model.
+		if (!wroteSequence && !(model.SequenceDescs.Count == 0 && qcData?.GetIncludeModelCommands().Any() == true))
 		{
 			await writer.WriteLineAsync();
 			await writer.WriteLineAsync($"{sequenceKeyword} \"idle\" \"skeleton.smd\"");
 		}
 	}
 
-	private static string GetSequenceName(MdlSequenceDesc sequence) =>
+	internal static string GetSequenceName(MdlSequenceDesc sequence) =>
 		string.IsNullOrWhiteSpace(sequence.Name) ? $"sequence_{sequence.Index}" : sequence.Name;
 
-	private static string QuoteQcValue(string value) => $"\"{value.Replace("\"", "'")}\"";
+	internal static string QuoteQcValue(string value) => $"\"{value.Replace("\"", "'")}\"";
 
 	private static async Task<Dictionary<int, string>> WriteSequenceWeightListsAsync(StreamWriter writer,
 		IReadOnlyList<MdlBone> bones, IReadOnlyList<MdlSequenceDesc> sequences, string keyword, CancellationToken cancellationToken)
@@ -1119,29 +1187,20 @@ internal static class MdlDecompiler
 	}
 
 	private static async Task WriteAnimationCommandAsync(
-		StreamWriter writer, string command, MdlAnimationDesc? animation, string? correctiveOption = null, string? weightList = null)
+		StreamWriter writer, string command, MdlAnimationDesc? animation, string? correctiveOption = null, string? weightList = null,
+		IEnumerable<string>? otherOptions = null)
 	{
-		if (correctiveOption is null && weightList is null && (animation is null || animation.Movements.Count == 0))
-		{
-			await writer.WriteLineAsync(command);
-			return;
-		}
-
+		var lines = new List<string>();
 		// StudioMDL's motion tokens are ordered here by the corresponding Source movement flag bit.
 		string[] motionTokens = ["X", "Y", "Z", "XR", "YR", "ZR", "LX", "LY", "LZ", "LXR", "LYR", "LZR", "LM", "LQ"];
 		var endFrame = 0;
-		var startedBlock = correctiveOption is not null || weightList is not null;
-		if (startedBlock)
-		{
-			await writer.WriteLineAsync(command + " {");
-		}
 		if (correctiveOption is not null)
 		{
-			await writer.WriteLineAsync("    " + correctiveOption);
+			lines.Add(correctiveOption);
 		}
 		if (weightList is not null)
 		{
-			await writer.WriteLineAsync($"    weightlist {QuoteQcValue(weightList)}");
+			lines.Add($"weightlist {QuoteQcValue(weightList)}");
 		}
 
 		foreach (var movement in animation?.Movements ?? Array.Empty<MdlMovement>())
@@ -1157,17 +1216,20 @@ internal static class MdlDecompiler
 				continue;
 			}
 
-			if (!startedBlock)
-			{
-				await writer.WriteLineAsync(command + " {");
-				startedBlock = true;
-			}
-
-			await writer.WriteLineAsync($"    walkframe {movement.EndFrameIndex} {motionOptions}");
+			lines.Add($"walkframe {movement.EndFrameIndex} {motionOptions}");
 			endFrame = movement.EndFrameIndex;
 		}
 
-		await writer.WriteLineAsync(startedBlock ? "}" : command);
+		lines.AddRange(otherOptions ?? []);
+		await writer.WriteLineAsync(lines.Count == 0 ? command : command + " {");
+		foreach (var line in lines)
+		{
+			await writer.WriteLineAsync("    " + line);
+		}
+		if (lines.Count > 0)
+		{
+			await writer.WriteLineAsync("}");
+		}
 	}
 
 	private static async Task WriteTextureGroupAsync(StreamWriter writer, MdlModel model, DecompileOptions options, CancellationToken cancellationToken)
@@ -1559,7 +1621,8 @@ internal static class MdlDecompiler
 		var eyelidFlexes = new HashSet<int>();
 		foreach (var eye in subModel.Eyeballs)
 		{
-			var mesh = subModel.Meshes.FirstOrDefault(candidate => candidate.EyeballIndex == eye.Index);
+			// A mesh only remembers the last eyeball that uses it, so an eyeball without a mesh shares that of a later one.
+			var mesh = subModel.Meshes.Where(candidate => candidate.EyeballIndex >= eye.Index).MinBy(candidate => candidate.EyeballIndex);
 			if (mesh is null || (uint)mesh.MaterialIndex >= (uint)model.Textures.Count ||
 				(uint)eye.BoneIndex >= (uint)model.Bones.Count || eye.Radius <= 0 || eye.IrisScale <= 0 ||
 				!float.IsFinite(eye.Radius) || !float.IsFinite(eye.IrisScale) || !float.IsFinite(eye.ZOffset))
@@ -1673,13 +1736,10 @@ internal static class MdlDecompiler
 
 		await writer.WriteLineAsync("triangles");
 
-		var singleSolid = phy.Header.SolidCount == 1;
-		var needsWorldToPose = singleSolid && model.Header.Version is < 44 or > 47;
-		var worldToPose = needsWorldToPose
-			? BuildWorldToPoseForPhysics(model, mdlAccessedBytesLog, accessedBytesDebugLogs, cancellationToken)
-			: Matrix4x4.Identity;
+		var toReference = GetPhysicsTransform(model, phy, cancellationToken, mdlAccessedBytesLog, accessedBytesDebugLogs);
 
 		var hasAnyTriangles = false;
+		var usedCorners = new Dictionary<Vector3, List<Vector3>>();
 		for (var solidIndex = 0; solidIndex < phy.Solids.Count; solidIndex++)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
@@ -1734,6 +1794,8 @@ internal static class MdlDecompiler
 					vertexNormals[i] = n.LengthSquared() > 0 ? Vector3.Normalize(n) : default;
 				}
 
+				var positions = GetPhysicsPositions(mesh, vertices, vertexNormals, usedCorners,
+					vertex => toReference(bone, vertex));
 				for (var faceIndex = 0; faceIndex < mesh.Faces.Count; faceIndex++)
 				{
 					var face = mesh.Faces[faceIndex];
@@ -1748,9 +1810,9 @@ internal static class MdlDecompiler
 						continue;
 					}
 
-					var p0 = TransformPhyPosition(model, singleSolid, worldToPose, bone, vertices[i0]);
-					var p1 = TransformPhyPosition(model, singleSolid, worldToPose, bone, vertices[i1]);
-					var p2 = TransformPhyPosition(model, singleSolid, worldToPose, bone, vertices[i2]);
+					var p0 = positions[i0];
+					var p1 = positions[i1];
+					var p2 = positions[i2];
 
 					var faceNormal = Vector3.Normalize(Vector3.Cross(p0 - p1, p1 - p2));
 					if (float.IsNaN(faceNormal.X) || float.IsNaN(faceNormal.Y) || float.IsNaN(faceNormal.Z))
@@ -1777,7 +1839,50 @@ internal static class MdlDecompiler
 		return hasAnyTriangles;
 	}
 
-	private static int GetPhysicsBoneIndex(IReadOnlyList<MdlBone> bones, int boneIndexFromPhy)
+	/// <summary>
+	/// Gets the positions of a convex mesh's vertices. StudioMDL joins convex meshes that have a corner with the same
+	/// position and direction, which changes the shape, so such a corner is moved a little towards the middle of its mesh.
+	/// </summary>
+	private static Dictionary<int, Vector3> GetPhysicsPositions(PhyConvexMesh mesh, IReadOnlyList<Vector3> vertices, Vector3[] normals,
+		Dictionary<Vector3, List<Vector3>> usedCorners, Func<Vector3, Vector3> transform)
+	{
+		const float offset = 0.001f;
+		const float sameDirection = 0.999f; // StudioMDL joins normals that are up to 2 degrees apart.
+		var positions = mesh.Faces
+			.SelectMany(face => new[] { (int)face.VertexIndex0, (int)face.VertexIndex1, (int)face.VertexIndex2 })
+			.Where(index => (uint)index < (uint)vertices.Count)
+			.Distinct()
+			.ToDictionary(index => index, index => transform(vertices[index]));
+		if (positions.Count == 0)
+		{
+			return positions;
+		}
+
+		var middle = positions.Values.Aggregate(Vector3.Zero, (sum, position) => sum + position) / positions.Count;
+		foreach (var (index, position) in positions.ToArray())
+		{
+			if (usedCorners.TryGetValue(AsWritten(position), out var directions) && directions.Any(direction => Vector3.Dot(direction, normals[index]) > sameDirection) &&
+				Vector3.Distance(middle, position) > offset)
+			{
+				positions[index] = position + Vector3.Normalize(middle - position) * offset;
+			}
+		}
+
+		foreach (var (index, position) in positions)
+		{
+			if (!usedCorners.TryGetValue(AsWritten(position), out var directions))
+			{
+				usedCorners.Add(AsWritten(position), directions = []);
+			}
+			directions.Add(normals[index]);
+		}
+		return positions;
+
+		// An SMD file has six decimals.
+		static Vector3 AsWritten(Vector3 position) => new(MathF.Round(position.X, 6), MathF.Round(position.Y, 6), MathF.Round(position.Z, 6));
+	}
+
+	internal static int GetPhysicsBoneIndex(IReadOnlyList<MdlBone> bones, int boneIndexFromPhy)
 	{
 		if (bones.Count <= 1)
 		{
@@ -1899,6 +2004,60 @@ internal static class MdlDecompiler
 		var mappedNormal = new Vector3(normal.X, normal.Z, -normal.Y);
 		mappedNormal = VectorIRotate(mappedNormal, bone.PoseToBone);
 		return mappedNormal.LengthSquared() > 0 ? Vector3.Normalize(mappedNormal) : mappedNormal;
+	}
+
+	/// <summary>Gets the function that brings a vertex of a collision model to the pose of the reference meshes.</summary>
+	internal static Func<MdlBone, Vector3, Vector3> GetPhysicsTransform(
+		MdlModel model,
+		PhyFile phy,
+		CancellationToken cancellationToken,
+		AccessedBytesLog? mdlAccessedBytesLog = null,
+		AccessedBytesDebugLogs? accessedBytesDebugLogs = null)
+	{
+		var singleSolid = phy.Header.SolidCount == 1;
+		var isStaticProp = (model.Header.Flags & MdlConstants.StudioHdrFlagsStaticProp) != 0;
+		if (singleSolid && !isStaticProp)
+		{
+			var modelToReference = BuildModelToReferenceForPhysics(model, mdlAccessedBytesLog, accessedBytesDebugLogs);
+			return (_, vertex) => Vector3.Transform(new Vector3(vertex.X, vertex.Z, -vertex.Y) / 0.0254f, modelToReference);
+		}
+
+		var worldToPose = singleSolid && model.Header.Version is < 44 or > 47
+			? BuildWorldToPoseForPhysics(model, mdlAccessedBytesLog, accessedBytesDebugLogs, cancellationToken)
+			: Matrix4x4.Identity;
+		return (bone, vertex) => TransformPhyPosition(model, singleSolid, worldToPose, bone, vertex);
+	}
+
+	/// <summary>
+	/// Gets the matrix that brings a collision model with one solid to the pose of the reference meshes. StudioMDL compiles
+	/// such a collision model in the pose that the first frame of the first animation gives the root bone.
+	/// </summary>
+	private static Matrix4x4 BuildModelToReferenceForPhysics(
+		MdlModel model,
+		AccessedBytesLog? mdlAccessedBytesLog,
+		AccessedBytesDebugLogs? accessedBytesDebugLogs)
+	{
+		// StudioMDL applies +90° about Z to animation roots, so most models only need this.
+		var usual = Matrix4x4.CreateRotationZ(-MathF.PI / 2f);
+		if (model.Bones.Count == 0 ||
+			!MdlAnimationSmdWriter.TryGetFirstAnimationDescFrame0RootTransform(
+				model.SourcePath, model, out var position, out var rotation, mdlAccessedBytesLog, accessedBytesDebugLogs) ||
+			!Matrix4x4.Invert(ToMatrix(position, rotation), out var modelToRoot))
+		{
+			return usual;
+		}
+
+		var matrix = modelToRoot * ToMatrix(model.Bones[0].Position, model.Bones[0].RotationRadians);
+		// Animations are compressed. Do not pass their rounding on to the positions.
+		return Vector3.Distance(matrix.Translation, default) < 0.02f &&
+			Vector3.Distance(Vector3.TransformNormal(Vector3.UnitX, matrix), Vector3.TransformNormal(Vector3.UnitX, usual)) < 0.0005f &&
+			Vector3.Distance(Vector3.TransformNormal(Vector3.UnitZ, matrix), Vector3.UnitZ) < 0.0005f
+				? usual
+				: matrix;
+
+		static Matrix4x4 ToMatrix(Vector3 position, Vector3 rotation) =>
+			Matrix4x4.CreateRotationX(rotation.X) * Matrix4x4.CreateRotationY(rotation.Y) * Matrix4x4.CreateRotationZ(rotation.Z) *
+			Matrix4x4.CreateTranslation(position);
 	}
 
 	private static Matrix4x4 BuildWorldToPoseForPhysics(

@@ -98,6 +98,7 @@ internal sealed class DesktopSettings
 	public string? PackGmaDescription { get; set; }
 	public string? PackGmaAuthor { get; set; }
 	public string? PackGmaVersion { get; set; }
+	public string? PackGmaType { get; set; }
 	public string? PackGmaTags { get; set; }
 	public string? PackGmaIgnore { get; set; }
 	public bool PackGmaIgnoreWhitelist { get; set; }

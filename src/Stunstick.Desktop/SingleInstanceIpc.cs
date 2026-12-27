@@ -23,8 +23,8 @@ internal static class SingleInstanceIpc
 	};
 
 	/// <summary>
-	/// Returns true if this is the first instance (and the app should continue),
-	/// or false if args were forwarded to an existing instance (and this process should exit).
+	/// Returns false if args were forwarded to an existing instance (and this process should exit).
+	/// Returns true if the app should continue, because it is the first instance or the existing one did not answer.
 	/// </summary>
 	public static bool TryStartOrForward(string[]? args)
 	{
@@ -46,8 +46,9 @@ internal static class SingleInstanceIpc
 
 		if (!isFirstInstance)
 		{
-			TrySendArgs(pipeName, args ?? Array.Empty<string>());
-			return false;
+			// The other instance has its own working directory, so relative paths must be resolved here.
+			var forwarded = (args ?? Array.Empty<string>()).Select(arg => Path.Exists(arg) ? Path.GetFullPath(arg) : arg);
+			return !TrySendArgs(pipeName, forwarded.ToArray());
 		}
 
 		serverCancellation = new CancellationTokenSource();
@@ -107,7 +108,7 @@ internal static class SingleInstanceIpc
 					PipeDirection.In,
 					maxNumberOfServerInstances: 1,
 					transmissionMode: PipeTransmissionMode.Byte,
-					options: PipeOptions.Asynchronous);
+					options: PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 
 				await server.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
 
@@ -132,7 +133,15 @@ internal static class SingleInstanceIpc
 			}
 			catch
 			{
-				// Ignore IPC failures; continue accepting future activations.
+				// Keep accepting activations, but wait first: a failure that repeats must not keep the CPU busy.
+				try
+				{
+					await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
+				}
+				catch (OperationCanceledException)
+				{
+					break;
+				}
 			}
 		}
 	}
@@ -149,7 +158,7 @@ internal static class SingleInstanceIpc
 		localHandler(args);
 	}
 
-	private static void TrySendArgs(string pipeName, string[] args)
+	private static bool TrySendArgs(string pipeName, string[] args)
 	{
 		try
 		{
@@ -157,16 +166,18 @@ internal static class SingleInstanceIpc
 				serverName: ".",
 				pipeName,
 				direction: PipeDirection.Out,
-				options: PipeOptions.Asynchronous);
+				options: PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 
 			client.Connect(timeout: 2000);
 
 			var json = JsonSerializer.Serialize(args, JsonOptions);
 			using var writer = new StreamWriter(client, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)) { AutoFlush = true };
 			writer.WriteLine(json);
+			return true;
 		}
 		catch
 		{
+			return false;
 		}
 	}
 
@@ -178,6 +189,9 @@ internal static class SingleInstanceIpc
 		var raw = $"{user}|{home}|{baseDir}";
 
 		var hash = SHA256.HashData(Encoding.UTF8.GetBytes(raw));
-		return Convert.ToHexString(hash).ToLowerInvariant();
+
+		// The pipe is a socket file on macOS and Linux, where the whole path may be at most 104 or 108 characters.
+		// A full hash is too long for the temporary folder on macOS.
+		return Convert.ToHexString(hash, 0, 8).ToLowerInvariant();
 	}
 }

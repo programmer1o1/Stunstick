@@ -1,3 +1,4 @@
+using Stunstick.App.IO;
 using Stunstick.App.Progress;
 using System.Buffers.Binary;
 using System.Text;
@@ -39,8 +40,7 @@ internal static class GmaUnpacker
 			throw new FileNotFoundException("Package file not found.", packagePath);
 		}
 
-		Directory.CreateDirectory(outputDirectory);
-		var outputRoot = EnsureTrailingSeparator(Path.GetFullPath(outputDirectory));
+		var outputRoot = PackageOutputPath.PrepareRoot(outputDirectory);
 
 			await using var inputStream = new FileStream(
 				packagePath,
@@ -79,20 +79,8 @@ internal static class GmaUnpacker
 			reporter.SetCurrentItem(entry.RelativePath);
 			reporter.SetMessage(null);
 
-			var outputPathFileName = GetSafeOutputPath(outputRoot, entry.RelativePath, keepFullPath);
-			var outputPath = Path.GetDirectoryName(outputPathFileName);
-			if (!string.IsNullOrEmpty(outputPath))
-			{
-				Directory.CreateDirectory(outputPath);
-			}
-
-			await using var outputStream = new FileStream(
-				outputPathFileName,
-				FileMode.Create,
-				FileAccess.Write,
-				FileShare.None,
-				bufferSize: DefaultBufferSize,
-				useAsync: true);
+			await using var output = new StagedOutputFile(PackageOutputPath.Resolve(outputRoot, entry.RelativePath, keepFullPath));
+			var outputStream = output.Stream;
 
 				if (verifyCrc32)
 				{
@@ -134,6 +122,8 @@ internal static class GmaUnpacker
 						throw new EndOfStreamException($"Unexpected end of stream while extracting \"{entry.RelativePath}\" ({entry.Length:N0} bytes). The GMA may be corrupted.", ex);
 					}
 				}
+
+				await output.CommitAsync();
 			}
 
 			reporter.Complete();
@@ -248,7 +238,7 @@ internal static class GmaUnpacker
 
 				var length = checked((long)ReadUInt64LittleEndian(stream));
 				var crc = ReadUInt32LittleEndian(stream);
-				entries.Add(new GmaFileEntry(relativePath, length, crc));
+				entries.Add(new GmaFileEntry(relativePath.Replace('\\', '/'), length, crc));
 			}
 
 			if (stream.CanSeek)
@@ -338,37 +328,5 @@ internal static class GmaUnpacker
 	{
 		var bytes = ReadExactBytes(stream, 8);
 		return BinaryPrimitives.ReadUInt64LittleEndian(bytes);
-	}
-
-	private static string EnsureTrailingSeparator(string path)
-	{
-		if (string.IsNullOrEmpty(path))
-		{
-			return path;
-		}
-
-		return path.EndsWith(Path.DirectorySeparatorChar) ? path : path + Path.DirectorySeparatorChar;
-	}
-
-	private static string GetSafeOutputPath(string outputRootDirectory, string relativePath, bool keepFullPath)
-	{
-		var relativeForOutput = keepFullPath ? relativePath : Path.GetFileName(relativePath);
-
-		var normalizedRelativePath = (relativeForOutput ?? string.Empty).Replace('/', Path.DirectorySeparatorChar);
-		normalizedRelativePath = normalizedRelativePath.Replace('\\', Path.DirectorySeparatorChar);
-		normalizedRelativePath = normalizedRelativePath.TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-
-		var candidate = Path.GetFullPath(Path.Combine(outputRootDirectory, normalizedRelativePath));
-
-		var comparison = OperatingSystem.IsWindows()
-			? StringComparison.OrdinalIgnoreCase
-			: StringComparison.Ordinal;
-
-		if (!candidate.StartsWith(outputRootDirectory, comparison))
-		{
-			throw new InvalidDataException($"Refusing to write outside output directory: \"{relativePath}\".");
-		}
-
-		return candidate;
 	}
 }

@@ -1,7 +1,9 @@
+using Stunstick.App.IO;
 using Stunstick.App.Toolchain;
 using Stunstick.App.Progress;
 using Stunstick.Core;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace Stunstick.App.Pack;
@@ -9,6 +11,10 @@ namespace Stunstick.App.Pack;
 internal static class GmaPacker
 {
 	private const uint GarrysModAppId = 4000;
+
+	// What GMAD writes when addon.json leaves these out.
+	private const string DefaultDescription = "Description";
+	private const string DefaultAuthor = "Author Name";
 	private const byte GmaVersion = 3;
 	private const int DefaultBufferSize = 1024 * 256;
 
@@ -37,6 +43,7 @@ internal static class GmaPacker
 		string Title,
 		string Description,
 		string Author,
+		string Type,
 		uint AddonVersion,
 		IReadOnlyList<string> IgnorePatterns,
 		IReadOnlyList<string> Tags);
@@ -67,6 +74,7 @@ internal static class GmaPacker
 			var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
 			var entries = new List<GmaFileEntry>();
+			var packedPaths = new HashSet<string>(StringComparer.Ordinal);
 			foreach (var filePath in Directory.EnumerateFiles(packInput, "*", SearchOption.AllDirectories))
 			{
 				cancellationToken.ThrowIfCancellationRequested();
@@ -93,9 +101,17 @@ internal static class GmaPacker
 				continue;
 			}
 
-				if (IsIgnored(relativePath, manifest.IgnorePatterns, comparison))
+				if (SystemMetadataFiles.Contains(relativePath)
+					|| relativePath.StartsWith(".git", StringComparison.OrdinalIgnoreCase)
+					|| IsIgnored(relativePath, manifest.IgnorePatterns, comparison))
 				{
 					continue;
+				}
+
+				relativePath = ToAsciiLower(relativePath);
+				if (!packedPaths.Add(relativePath))
+				{
+					throw new InvalidDataException($"Two files have the same name in a GMA, which ignores upper and lower case: \"{relativePath}\".");
 				}
 
 				var info = new FileInfo(fullPath);
@@ -107,6 +123,8 @@ internal static class GmaPacker
 			}
 
 			entries.Sort((a, b) => StringComparer.Ordinal.Compare(a.RelativePath, b.RelativePath));
+			WarnAboutRefusedFiles(request, entries);
+			WarnAboutRefusedTags(request, manifest.Tags);
 
 			var totalBytes = entries.Sum(entry => entry.Length) * 2;
 			var progress = new ProgressReporter(request.Progress, operation: "Pack", totalBytes: totalBytes);
@@ -125,39 +143,12 @@ internal static class GmaPacker
 
 			progress.SetMessage("Writing");
 
-			await using var outputStream = new FileStream(
-				request.OutputPackagePath,
-				FileMode.Create,
-				FileAccess.Write,
-				FileShare.None,
-				bufferSize: DefaultBufferSize,
-				useAsync: true);
+			await using var output = new StagedOutputFile(request.OutputPackagePath);
+			var outputStream = output.Stream;
 
-			using var writer = new BinaryWriter(outputStream, Encoding.UTF8, leaveOpen: true);
-
-			writer.Write(Encoding.ASCII.GetBytes("GMAD"));
-			writer.Write(GmaVersion);
-			writer.Write(0UL); // steamid
-			writer.Write((ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-			writer.Write((byte)0); // padding / required content list terminator
-			WriteNullTerminatedString(writer, manifest.Title);
-			WriteNullTerminatedString(writer, manifest.Description);
-			WriteNullTerminatedString(writer, manifest.Author);
-			writer.Write(manifest.AddonVersion);
-
-			uint fileNumber = 1;
-			foreach (var entry in computedEntries)
-			{
-				cancellationToken.ThrowIfCancellationRequested();
-				writer.Write(fileNumber);
-				WriteNullTerminatedString(writer, entry.RelativePath);
-				writer.Write((ulong)entry.Length);
-				writer.Write(entry.Crc32);
-				fileNumber++;
-			}
-
-			writer.Write(0u); // end file list
-			await outputStream.FlushAsync(cancellationToken);
+			var header = BuildHeader(manifest, computedEntries);
+			var packageCrc = Crc32.Update(Crc32.InitialValue, header);
+			await outputStream.WriteAsync(header, cancellationToken);
 
 			foreach (var entry in computedEntries)
 			{
@@ -182,12 +173,17 @@ internal static class GmaPacker
 					}
 
 					progress.AddCompletedBytes(read);
+					packageCrc = Crc32.Update(packageCrc, buffer.AsSpan(0, read));
 					await outputStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
 				}
 			}
 
+			// GMAD ends the file with a checksum of everything before it.
+			await outputStream.WriteAsync(BitConverter.GetBytes(Crc32.Finalize(packageCrc)), cancellationToken);
+
 			progress.Complete();
 			await outputStream.FlushAsync(cancellationToken);
+			await output.CommitAsync();
 		}
 		finally
 		{
@@ -203,6 +199,107 @@ internal static class GmaPacker
 			}
 		}
 	}
+
+	private static void WarnAboutRefusedFiles(PackRequest request, IReadOnlyList<GmaFileEntry> entries)
+	{
+		if (!request.IgnoreWhitelistWarnings)
+		{
+			Warn("", "remove or ignore", entries.Where(entry => !GmaWhitelist.Allows(entry.RelativePath)));
+		}
+
+		// Not part of the whitelist: GMAD stops at an empty file even when told to ignore refused ones.
+		Warn("empty ", "fill, remove, or ignore", entries.Where(entry => entry.Length == 0));
+
+		void Warn(string kind, string remedy, IEnumerable<GmaFileEntry> refused)
+		{
+			const int maxListed = 10;
+			var paths = refused.Select(entry => entry.RelativePath).ToList();
+			if (paths.Count == 0)
+			{
+				return;
+			}
+
+			var (these, them) = paths.Count == 1 ? ($"this {kind}file", "it") : ($"these {paths.Count} {kind}files", "them");
+			var more = paths.Count > maxListed ? $", and {paths.Count - maxListed} more" : string.Empty;
+			request.ReportWarning?.Invoke($"Garry's Mod's own packer (GMAD) refuses {these}, so {remedy} {them} before a Workshop upload: {string.Join(", ", paths.Take(maxListed))}{more}");
+		}
+	}
+
+	private static void WarnAboutRefusedTags(PackRequest request, IReadOnlyList<string> tags)
+	{
+		var problems = new List<string>();
+		var unsupported = tags.Except(GmaAddonJson.Tags, StringComparer.OrdinalIgnoreCase).Select(tag => $"\"{tag}\"").ToList();
+		if (unsupported.Count > 0)
+		{
+			problems.Add($"{string.Join(", ", unsupported)} {(unsupported.Count == 1 ? "is" : "are")} not supported");
+		}
+
+		if (tags.Count > GmaAddonJson.MaxTags)
+		{
+			problems.Add($"there are {tags.Count} tags, but only {GmaAddonJson.MaxTags} are allowed");
+		}
+
+		if (problems.Count > 0)
+		{
+			request.ReportWarning?.Invoke($"Garry's Mod's own packer (GMAD) refuses the tags in addon.json: {string.Join("; ", problems)}. Before a Workshop upload, use up to {GmaAddonJson.MaxTags} of: {string.Join(", ", GmaAddonJson.Tags)}");
+		}
+	}
+
+	private static byte[] BuildHeader(AddonManifest manifest, IReadOnlyList<GmaFileEntry> entries)
+	{
+		using var stream = new MemoryStream();
+		using var writer = new BinaryWriter(stream, Encoding.UTF8);
+
+		writer.Write("GMAD"u8);
+		writer.Write(GmaVersion);
+		writer.Write(0UL); // steamid
+		writer.Write((ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+		writer.Write((byte)0); // padding / required content list terminator
+		WriteNullTerminatedString(writer, manifest.Title);
+		WriteNullTerminatedString(writer, BuildDescription(manifest));
+		WriteNullTerminatedString(writer, manifest.Author);
+		writer.Write(manifest.AddonVersion);
+
+		uint fileNumber = 1;
+		foreach (var entry in entries)
+		{
+			writer.Write(fileNumber);
+			WriteNullTerminatedString(writer, entry.RelativePath);
+			writer.Write((ulong)entry.Length);
+			writer.Write(entry.Crc32);
+			fileNumber++;
+		}
+
+		writer.Write(0u); // end file list
+		writer.Flush();
+		return stream.ToArray();
+	}
+
+	/// <summary>GMAD keeps the type and tags with the description, as JSON in the description field.</summary>
+	private static string BuildDescription(AddonManifest manifest)
+	{
+		using var stream = new MemoryStream();
+		using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+		{
+			json.WriteStartObject();
+			json.WriteString("description", manifest.Description);
+			json.WriteString("type", manifest.Type.ToLowerInvariant());
+			json.WriteStartArray("tags");
+			foreach (var tag in manifest.Tags)
+			{
+				json.WriteStringValue(tag.ToLowerInvariant());
+			}
+
+			json.WriteEndArray();
+			json.WriteEndObject();
+		}
+
+		return Encoding.UTF8.GetString(stream.ToArray());
+	}
+
+	/// <summary>Garry's Mod looks files up in lower case, and GMAD stores them that way.</summary>
+	private static string ToAsciiLower(string path) =>
+		string.Concat(path.Select(c => char.IsAsciiLetterUpper(c) ? char.ToLowerInvariant(c) : c));
 
 	private static async Task<AddonManifest> ReadAddonJsonAsync(string addonJsonPath, string fallbackTitle, CancellationToken cancellationToken)
 	{
@@ -238,6 +335,7 @@ internal static class GmaPacker
 		string? title = null;
 		string? description = null;
 		string? author = null;
+		string? type = null;
 		uint addonVersion = 1;
 		var ignore = new List<string>();
 		var tags = new List<string>();
@@ -258,6 +356,11 @@ internal static class GmaPacker
 			if (root.TryGetProperty("author", out var authorElement) && authorElement.ValueKind == JsonValueKind.String)
 			{
 				author = authorElement.GetString();
+			}
+
+			if (root.TryGetProperty("type", out var typeElement) && typeElement.ValueKind == JsonValueKind.String)
+			{
+				type = typeElement.GetString();
 			}
 
 			if (root.TryGetProperty("version", out var versionElement))
@@ -304,13 +407,14 @@ internal static class GmaPacker
 		}
 
 		title = string.IsNullOrWhiteSpace(title) ? fallbackTitle : title;
-		description ??= string.Empty;
-		author ??= string.Empty;
+		description ??= DefaultDescription;
+		author = string.IsNullOrWhiteSpace(author) ? DefaultAuthor : author;
 
 		return new AddonManifest(
 			Title: title,
 			Description: description,
 			Author: author,
+			Type: type?.Trim() ?? string.Empty,
 			AddonVersion: addonVersion,
 			IgnorePatterns: ignore,
 			Tags: tags);
@@ -548,6 +652,7 @@ internal static class GmaPacker
 		var title = GetStringIgnoreCase(root, "title");
 		var description = GetStringIgnoreCase(root, "description");
 		var author = GetStringIgnoreCase(root, "author");
+		var type = GetStringIgnoreCase(root, "type");
 
 		uint addonVersion = 1;
 		var versionText = GetStringIgnoreCase(root, "version");
@@ -569,13 +674,14 @@ internal static class GmaPacker
 		}
 
 		title = string.IsNullOrWhiteSpace(title) ? fallbackTitle : title;
-		description ??= string.Empty;
-		author ??= string.Empty;
+		description ??= DefaultDescription;
+		author = string.IsNullOrWhiteSpace(author) ? DefaultAuthor : author;
 
 		manifest = new AddonManifest(
 			Title: title,
 			Description: description,
 			Author: author,
+			Type: type?.Trim() ?? string.Empty,
 			AddonVersion: addonVersion,
 			IgnorePatterns: ignore,
 			Tags: tags);
@@ -731,9 +837,9 @@ internal static class GmaPacker
 				continue;
 			}
 
-			var isPathPattern = pattern.Contains('/');
-			var haystack = isPathPattern ? relativePath : fileName;
-			if (MatchesWildcard(haystack, pattern, comparison))
+			// GMAD matches the whole path, where "*" also covers folders: "*.svn*" ignores everything in ".svn".
+			// A plain file name is accepted as well, so "notes.txt" works in any folder.
+			if (MatchesWildcard(relativePath, pattern, comparison) || MatchesWildcard(fileName, pattern, comparison))
 			{
 				return true;
 			}
@@ -742,7 +848,7 @@ internal static class GmaPacker
 		return false;
 	}
 
-	private static bool MatchesWildcard(string text, string pattern, StringComparison comparison)
+	internal static bool MatchesWildcard(string text, string pattern, StringComparison comparison)
 	{
 		var textIndex = 0;
 		var patternIndex = 0;

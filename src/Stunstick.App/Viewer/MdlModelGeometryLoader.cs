@@ -31,7 +31,7 @@ public static class MdlModelGeometryLoader
 
 		if (id != IdstId)
 		{
-			throw new NotSupportedException("Unsupported MDL (expected IDST signature).");
+			throw new NotSupportedException(MdlConstants.DescribeUnsupportedSignature(id));
 		}
 
 		if (version == 10)

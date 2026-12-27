@@ -1915,7 +1915,6 @@ void LoadMaterials( studiohdr_t *phdr )
                 for ( int i = 0; i < phdr->numtextures; ++i )
                 {
                         phdr->pTexture( i )->used = 1;
-                        phdr->pTexture( i )->material = NULL;
                 }
                 return;
         }
@@ -1947,8 +1946,6 @@ void LoadMaterials( studiohdr_t *phdr )
 					g_pMaterialSystem->FindMaterial( szPath, TEXTURE_GROUP_OTHER, true );
 				}
 			}
-
-			phdr->pTexture( i )->material = pMaterial;
 
 			// FIXME: hack, needs proper client side material system interface
 			bool found = false;
@@ -2324,8 +2321,8 @@ const mstudio_modelvertexdata_t *mstudiomodel_t::GetVertexData()
 	}
 
 hasData:
-	vertexdata.pVertexData  = (byte *)pVertexHdr + pVertexHdr->vertexDataStart;
-	vertexdata.pTangentData = (byte *)pVertexHdr + pVertexHdr->tangentDataStart;
+	g_pStudioVertexData  = (byte *)pVertexHdr + pVertexHdr->vertexDataStart;
+	g_pStudioTangentData = (byte *)pVertexHdr + pVertexHdr->tangentDataStart;
 
 	return &vertexdata;
 }

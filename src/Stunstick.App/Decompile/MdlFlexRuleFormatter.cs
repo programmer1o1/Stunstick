@@ -14,7 +14,6 @@ internal static class MdlFlexRuleFormatter
 	private const int STUDIO_MUL = 6;
 	private const int STUDIO_DIV = 7;
 	private const int STUDIO_NEG = 8;
-	private const int STUDIO_EXP = 9;
 	private const int STUDIO_OPEN = 10;
 	private const int STUDIO_CLOSE = 11;
 	private const int STUDIO_COMMA = 12;
@@ -108,7 +107,8 @@ internal static class MdlFlexRuleFormatter
 				{
 					var right = stack.Pop();
 					var left = stack.Pop();
-					stack.Push(new IntermediateExpression(left.Expression + " - " + right.Expression, 1));
+					var rightExpr = right.Precedence < 2 ? "(" + right.Expression + ")" : right.Expression;
+					stack.Push(new IntermediateExpression(left.Expression + " - " + rightExpr, 1));
 				}
 				else if (stack.Count == 1)
 				{
@@ -139,7 +139,7 @@ internal static class MdlFlexRuleFormatter
 				if (stack.Count < 2) { stack.Clear(); break; }
 				var right = stack.Pop();
 				var left = stack.Pop();
-				var rightExpr = right.Precedence < 2 ? "(" + right.Expression + ")" : right.Expression;
+				var rightExpr = right.Precedence < 3 ? "(" + right.Expression + ")" : right.Expression;
 				var leftExpr = left.Precedence < 2 ? "(" + left.Expression + ")" : left.Expression;
 				stack.Push(new IntermediateExpression(leftExpr + " / " + rightExpr, 2));
 				continue;
@@ -332,11 +332,10 @@ internal static class MdlFlexRuleFormatter
 				continue;
 			}
 
-			// Unsupported/parse-only ops.
-			if (op.Op is STUDIO_EXP or STUDIO_OPEN or STUDIO_CLOSE or STUDIO_COMMA)
+			// StudioMDL sometimes leaves these behind from parsing an expression. Games skip them.
+			if (op.Op is STUDIO_OPEN or STUDIO_CLOSE or STUDIO_COMMA)
 			{
-				stack.Clear();
-				break;
+				continue;
 			}
 
 			stack.Clear();

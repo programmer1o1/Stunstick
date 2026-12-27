@@ -861,8 +861,9 @@ struct mstudiotexture_t
 	int						flags;
 	int						used;
     int						unused1;
-	mutable IMaterial		*material;  // fixme: this needs to go away . .isn't used by the engine, but is used by studiomdl
-	mutable void			*clientmaterial;	// gary, replace with client material pointer if used
+	// These were pointers. They are part of the file, so they have to be 4 bytes in 64-bit builds too.
+	int						material;
+	int						clientmaterial;
 	
 	int						unused[10];
 };
@@ -931,6 +932,11 @@ struct mstudioiface_t
 
 struct mstudiomodel_t;
 
+// The vertex data of the model that is being compiled. mstudio_modelvertexdata_t used to hold these pointers,
+// but it is written to the file, where they would take 8 bytes instead of 4 in 64-bit builds.
+inline void *g_pStudioVertexData = NULL;
+inline void *g_pStudioTangentData = NULL;
+
 struct mstudio_modelvertexdata_t
 {
 	Vector				*Position( int i ) const;
@@ -942,8 +948,8 @@ struct mstudio_modelvertexdata_t
 	bool				HasTangentData( void ) const;
 
 	// base of external vertex data stores
-	void				*pVertexData;
-	void				*pTangentData;
+	int					pVertexData;	// not used, see g_pStudioVertexData
+	int					pTangentData;	// not used, see g_pStudioTangentData
 };
 
 struct mstudio_meshvertexdata_t
@@ -957,7 +963,8 @@ struct mstudio_meshvertexdata_t
 	bool				HasTangentData( void ) const;
 
 	// indirection to this mesh's model's vertex data
-	const mstudio_modelvertexdata_t	*modelvertexdata;
+	int					modelvertexdata;	// not used, see GetModelVertexData
+	const mstudio_modelvertexdata_t	*GetModelVertexData() const;
 
 	// used for fixup calcs when culling top level lods
 	// expected number of mesh verts at desired lod
@@ -1033,13 +1040,13 @@ struct mstudiomodel_t
 
 inline bool mstudio_modelvertexdata_t::HasTangentData( void ) const 
 {
-	return (pTangentData != NULL);
+	return (g_pStudioTangentData != NULL);
 }
 
 inline mstudiovertex_t *mstudio_modelvertexdata_t::Vertex( int i ) const 
 { 
 	mstudiomodel_t *modelptr = (mstudiomodel_t *)((byte *)this - offsetof(mstudiomodel_t,vertexdata)); 	
-	return (mstudiovertex_t *)((byte *)pVertexData + modelptr->vertexindex) + i;
+	return (mstudiovertex_t *)((byte *)g_pStudioVertexData + modelptr->vertexindex) + i;
 }
 
 inline Vector *mstudio_modelvertexdata_t::Position( int i ) const 
@@ -1058,7 +1065,7 @@ inline Vector4D *mstudio_modelvertexdata_t::TangentS( int i ) const
 	// because it only exists on the high end, and if I leave it out
 	// of the mstudiovertex_t, the vertex is 64-bytes (good for low end)
 	mstudiomodel_t *modelptr = (mstudiomodel_t *)((byte *)this - offsetof(mstudiomodel_t,vertexdata)); 
-	return (Vector4D *)((byte *)pTangentData + modelptr->tangentsindex) + i;
+	return (Vector4D *)((byte *)g_pStudioTangentData + modelptr->tangentsindex) + i;
 }
 
 inline Vector2D *mstudio_modelvertexdata_t::Texcoord( int i ) const 
@@ -1076,15 +1083,21 @@ inline mstudiomodel_t *mstudiomesh_t::pModel() const
 	return (mstudiomodel_t *)(((byte *)this) + modelindex); 
 }
 
+inline const mstudio_modelvertexdata_t *mstudio_meshvertexdata_t::GetModelVertexData() const
+{
+	mstudiomesh_t *meshptr = (mstudiomesh_t *)((byte *)this - offsetof(mstudiomesh_t,vertexdata));
+	return &meshptr->pModel()->vertexdata;
+}
+
 inline bool mstudio_meshvertexdata_t::HasTangentData( void ) const
 {
-	return modelvertexdata->HasTangentData();
+	return GetModelVertexData()->HasTangentData();
 }
 
 inline const mstudio_meshvertexdata_t *mstudiomesh_t::GetVertexData()
 {
-	// get this mesh's model's vertex data
-	vertexdata.modelvertexdata = this->pModel()->GetVertexData();
+	// load this mesh's model's vertex data
+	this->pModel()->GetVertexData();
 
 	return &vertexdata;
 }
@@ -1092,37 +1105,37 @@ inline const mstudio_meshvertexdata_t *mstudiomesh_t::GetVertexData()
 inline Vector *mstudio_meshvertexdata_t::Position( int i ) const 
 {  
 	mstudiomesh_t *meshptr = (mstudiomesh_t *)((byte *)this - offsetof(mstudiomesh_t,vertexdata)); 
-	return modelvertexdata->Position( meshptr->vertexoffset + i ); 
+	return GetModelVertexData()->Position( meshptr->vertexoffset + i );
 };
 
 inline Vector *mstudio_meshvertexdata_t::Normal( int i ) const 
 { 
 	mstudiomesh_t *meshptr = (mstudiomesh_t *)((byte *)this - offsetof(mstudiomesh_t,vertexdata)); 
-	return modelvertexdata->Normal( meshptr->vertexoffset + i ); 
+	return GetModelVertexData()->Normal( meshptr->vertexoffset + i );
 };
 
 inline Vector4D *mstudio_meshvertexdata_t::TangentS( int i ) const
 {
 	mstudiomesh_t *meshptr = (mstudiomesh_t *)((byte *)this - offsetof(mstudiomesh_t,vertexdata)); 
-	return modelvertexdata->TangentS( meshptr->vertexoffset + i ); 
+	return GetModelVertexData()->TangentS( meshptr->vertexoffset + i );
 }
 
 inline Vector2D *mstudio_meshvertexdata_t::Texcoord( int i ) const 
 { 
 	mstudiomesh_t *meshptr = (mstudiomesh_t *)((byte *)this - offsetof(mstudiomesh_t,vertexdata)); 
-	return modelvertexdata->Texcoord( meshptr->vertexoffset + i ); 
+	return GetModelVertexData()->Texcoord( meshptr->vertexoffset + i );
 };
 
 inline mstudioboneweight_t *mstudio_meshvertexdata_t::BoneWeights( int i ) const 
 { 
 	mstudiomesh_t *meshptr = (mstudiomesh_t *)((byte *)this - offsetof(mstudiomesh_t,vertexdata)); 
-	return modelvertexdata->BoneWeights( meshptr->vertexoffset + i ); 
+	return GetModelVertexData()->BoneWeights( meshptr->vertexoffset + i );
 };
 
 inline mstudiovertex_t *mstudio_meshvertexdata_t::Vertex( int i ) const
 {
 	mstudiomesh_t *meshptr = (mstudiomesh_t *)((byte *)this - offsetof(mstudiomesh_t,vertexdata)); 
-	return modelvertexdata->Vertex( meshptr->vertexoffset + i );
+	return GetModelVertexData()->Vertex( meshptr->vertexoffset + i );
 }
 
 // a group of studio model data
@@ -1586,7 +1599,7 @@ struct studiohdr_t
 	const studiohdr_t	*FindModel( void **cache, char const *modelname ) const;
 
 	// implementation specific back pointer to virtual data
-	mutable void		*virtualModel;
+	mutable int			virtualModel;	// was a pointer, see mstudiotexture_t
 	virtualmodel_t		*GetVirtualModel( void ) const;
 
 	// for demand loaded animation blocks
@@ -1595,7 +1608,7 @@ struct studiohdr_t
 	int					numanimblocks;
 	int					animblockindex;
 	inline mstudioanimblock_t *pAnimBlock( int i ) const { Assert( i > 0 && i < numanimblocks); return (mstudioanimblock_t *)(((byte *)this) + animblockindex) + i; };
-	mutable void		*animblockModel;
+	mutable int			animblockModel;	// was a pointer, see mstudiotexture_t
 	byte *				GetAnimBlock( int i ) const;
 
 	int					bonetablebynameindex;
@@ -1603,8 +1616,8 @@ struct studiohdr_t
 
 	// used by tools only that don't cache, but persist mdl's peer data
 	// engine uses virtualModel to back link to cache pointers
-	void				*pVertexBase;
-	void				*pIndexBase;
+	int					pVertexBase;	// was a pointer, see mstudiotexture_t
+	int					pIndexBase;
 
 	// if STUDIOHDR_FLAGS_CONSTANT_DIRECTIONAL_LIGHT_DOT is set,
 	// this value is used to calculate directional components of lighting 
@@ -1631,6 +1644,22 @@ private:
 
 	friend struct virtualmodel_t;
 };
+
+// Every one of these is written to a file that games read, so its size must not depend on the platform.
+static_assert( sizeof( studiohdr_t ) == 408, "studiohdr_t does not match the MDL file format" );
+static_assert( sizeof( mstudiobone_t ) == 216, "mstudiobone_t does not match the MDL file format" );
+static_assert( sizeof( mstudiobbox_t ) == 68, "mstudiobbox_t does not match the MDL file format" );
+static_assert( sizeof( mstudioattachment_t ) == 92, "mstudioattachment_t does not match the MDL file format" );
+static_assert( sizeof( mstudioanimdesc_t ) == 100, "mstudioanimdesc_t does not match the MDL file format" );
+static_assert( sizeof( mstudioikrule_t ) == 152, "mstudioikrule_t does not match the MDL file format" );
+static_assert( sizeof( mstudioseqdesc_t ) == 212, "mstudioseqdesc_t does not match the MDL file format" );
+static_assert( sizeof( mstudioevent_t ) == 80, "mstudioevent_t does not match the MDL file format" );
+static_assert( sizeof( mstudiotexture_t ) == 64, "mstudiotexture_t does not match the MDL file format" );
+static_assert( sizeof( mstudiobodyparts_t ) == 16, "mstudiobodyparts_t does not match the MDL file format" );
+static_assert( sizeof( mstudiomodel_t ) == 148, "mstudiomodel_t does not match the MDL file format" );
+static_assert( sizeof( mstudiomesh_t ) == 116, "mstudiomesh_t does not match the MDL file format" );
+static_assert( sizeof( mstudioeyeball_t ) == 172, "mstudioeyeball_t does not match the MDL file format" );
+static_assert( sizeof( mstudiovertex_t ) == 48, "mstudiovertex_t does not match the VVD file format" );
 
 
 //-----------------------------------------------------------------------------

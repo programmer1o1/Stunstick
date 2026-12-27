@@ -51,7 +51,7 @@ public sealed class StunstickApplication
 	public Task<VpkInspectResult> InspectVpkAsync(string packagePath, CancellationToken cancellationToken)
 	{
 		return Task.Run(
-			() => VpkInspector.Inspect(packagePath, cancellationToken),
+			() => VpkInspector.Inspect(Path.GetFullPath(packagePath), cancellationToken),
 			cancellationToken);
 	}
 
@@ -63,7 +63,7 @@ public sealed class StunstickApplication
 	public Task<MdlInspectResult> InspectMdlAsync(string mdlPath, MdlInspectOptions? options, CancellationToken cancellationToken)
 	{
 		return Task.Run(
-			() => MdlInspector.Inspect(mdlPath, options, cancellationToken),
+			() => MdlInspector.Inspect(Path.GetFullPath(mdlPath), options, cancellationToken),
 			cancellationToken);
 	}
 
@@ -78,6 +78,9 @@ public sealed class StunstickApplication
 		{
 			throw new FileNotFoundException("QC file not found.", request.QcPath);
 		}
+
+		// The code below looks for other files in the same folder, and a bare file name does not have one.
+		request = request with { QcPath = Path.GetFullPath(request.QcPath) };
 
 		string? gameDirectory = request.GameDirectory;
 		string? studioMdlPath = request.StudioMdlPath;
@@ -890,6 +893,7 @@ public sealed class StunstickApplication
 			throw new FileNotFoundException("MDL file not found.", request.MdlPath);
 		}
 
+		request = request with { MdlPath = Path.GetFullPath(request.MdlPath) };
 		var extension = Path.GetExtension(request.MdlPath).Trim();
 		if (string.Equals(extension, ".mdl", StringComparison.OrdinalIgnoreCase))
 		{
@@ -915,12 +919,21 @@ public sealed class StunstickApplication
 			throw new FileNotFoundException("Package file not found.", request.PackagePath);
 		}
 
+		request = request with { PackagePath = Path.GetFullPath(request.PackagePath) };
+
 		var extension = Path.GetExtension(request.PackagePath).Trim();
 		var outputDirectory = request.OutputDirectory;
 
 		StreamWriter? logWriter = null;
 		object? logGate = null;
 		var progress = request.Progress;
+
+		// No list means everything. An empty list means nothing, so a selection that matches no files cannot unpack a whole package.
+		var onlyPaths = request.OnlyPaths is null
+			? null
+			: new HashSet<string>(
+				request.OnlyPaths.Select(path => path.Replace('\\', '/')),
+				OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
 		try
 		{
@@ -942,7 +955,7 @@ public sealed class StunstickApplication
 					logWriter.WriteLine($"VerifyCrc32: {request.VerifyCrc32}");
 					logWriter.WriteLine($"VerifyMd5: {request.VerifyMd5}");
 
-					if (request.OnlyPaths is not null && request.OnlyPaths.Count > 0)
+					if (request.OnlyPaths is not null)
 					{
 						logWriter.WriteLine($"OnlyPaths: {request.OnlyPaths.Count}");
 						foreach (var path in request.OnlyPaths)
@@ -960,13 +973,6 @@ public sealed class StunstickApplication
 			if (string.Equals(extension, ".vpk", StringComparison.OrdinalIgnoreCase) ||
 				string.Equals(extension, ".fpx", StringComparison.OrdinalIgnoreCase))
 			{
-				IReadOnlySet<string>? onlyPaths = null;
-				if (request.OnlyPaths is not null && request.OnlyPaths.Count > 0)
-				{
-					var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-					onlyPaths = new HashSet<string>(request.OnlyPaths.Select(p => p.Replace('\\', '/')), comparer);
-				}
-
 				await VpkUnpacker.UnpackAsync(
 					request.PackagePath,
 					outputDirectory,
@@ -979,13 +985,6 @@ public sealed class StunstickApplication
 			}
 			else if (string.Equals(extension, ".gma", StringComparison.OrdinalIgnoreCase))
 			{
-				IReadOnlySet<string>? onlyPaths = null;
-				if (request.OnlyPaths is not null && request.OnlyPaths.Count > 0)
-				{
-					var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-					onlyPaths = new HashSet<string>(request.OnlyPaths.Select(p => p.Replace('\\', '/')), comparer);
-				}
-
 				await GmaUnpacker.UnpackAsync(
 					request.PackagePath,
 					outputDirectory,
@@ -997,13 +996,6 @@ public sealed class StunstickApplication
 			}
 			else if (string.Equals(extension, ".apk", StringComparison.OrdinalIgnoreCase))
 			{
-				IReadOnlySet<string>? onlyPaths = null;
-				if (request.OnlyPaths is not null && request.OnlyPaths.Count > 0)
-				{
-					var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-					onlyPaths = new HashSet<string>(request.OnlyPaths.Select(p => p.Replace('\\', '/')), comparer);
-				}
-
 				await ApkUnpacker.UnpackAsync(
 					request.PackagePath,
 					outputDirectory,
@@ -1015,13 +1007,6 @@ public sealed class StunstickApplication
 			}
 			else if (string.Equals(extension, ".hfs", StringComparison.OrdinalIgnoreCase))
 			{
-				IReadOnlySet<string>? onlyPaths = null;
-				if (request.OnlyPaths is not null && request.OnlyPaths.Count > 0)
-				{
-					var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-					onlyPaths = new HashSet<string>(request.OnlyPaths.Select(p => p.Replace('\\', '/')), comparer);
-				}
-
 				await HfsUnpacker.UnpackAsync(
 					request.PackagePath,
 					outputDirectory,
@@ -1102,6 +1087,8 @@ public sealed class StunstickApplication
 			throw new FileNotFoundException("Package file not found.", packagePath);
 		}
 
+		packagePath = Path.GetFullPath(packagePath);
+
 		var extension = Path.GetExtension(packagePath).Trim();
 		if (string.Equals(extension, ".vpk", StringComparison.OrdinalIgnoreCase) ||
 			string.Equals(extension, ".fpx", StringComparison.OrdinalIgnoreCase))
@@ -1156,6 +1143,12 @@ public sealed class StunstickApplication
 			{
 				throw new DirectoryNotFoundException($"Input directory not found: \"{request.InputDirectory}\".");
 			}
+
+			request = request with
+			{
+				InputDirectory = Path.GetFullPath(request.InputDirectory),
+				OutputPackagePath = Path.GetFullPath(request.OutputPackagePath)
+			};
 
 			StreamWriter? logWriter = null;
 			object? logGate = null;

@@ -19,7 +19,15 @@ public sealed record PhyCollisionMetadata(
 	IReadOnlyList<PhyJointLimit> JointLimits,
 	bool? SelfCollisions,
 	IReadOnlyList<(int First, int Second)> CollisionPairs
-);
+)
+{
+	/// <summary>All of the text in the PHY, including the sections that are not listed above.</summary>
+	public string Text { get; init; } = string.Empty;
+
+	public PhyAnimatedFriction? AnimatedFriction { get; init; }
+}
+
+public sealed record PhyAnimatedFriction(double Minimum, double Maximum, double TimeIn, double TimeHold, double TimeOut);
 
 public sealed record PhyCollisionSolidMetadata(
 	int Index,

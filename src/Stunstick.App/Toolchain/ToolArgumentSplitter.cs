@@ -4,6 +4,10 @@ namespace Stunstick.App.Toolchain;
 
 internal static class ToolArgumentSplitter
 {
+	/// <summary>
+	/// Splits text the way Windows splits a command line: a backslash is an ordinary character unless the run it
+	/// belongs to ends at a quote, where each pair means one backslash and an odd one left over escapes the quote.
+	/// </summary>
 	public static IReadOnlyList<string> Split(string? text)
 	{
 		if (string.IsNullOrWhiteSpace(text))
@@ -13,12 +17,27 @@ internal static class ToolArgumentSplitter
 
 		var args = new List<string>();
 		var current = new StringBuilder();
+		var hasCurrent = false;
 		var inQuotes = false;
 
-		var span = text.AsSpan();
-		for (var i = 0; i < span.Length; i++)
+		for (var i = 0; i < text.Length; i++)
 		{
-			var ch = span[i];
+			var ch = text[i];
+
+			if (!inQuotes && char.IsWhiteSpace(ch))
+			{
+				if (hasCurrent)
+				{
+					args.Add(current.ToString());
+					current.Clear();
+					hasCurrent = false;
+				}
+
+				continue;
+			}
+
+			// An opening quote starts an argument even when nothing follows, so "" is passed on as an empty one.
+			hasCurrent = true;
 
 			if (ch == '"')
 			{
@@ -26,28 +45,35 @@ internal static class ToolArgumentSplitter
 				continue;
 			}
 
-			if (!inQuotes && char.IsWhiteSpace(ch))
+			if (ch != '\\')
 			{
-				if (current.Length > 0)
-				{
-					args.Add(current.ToString());
-					current.Clear();
-				}
-
+				current.Append(ch);
 				continue;
 			}
 
-			if (ch == '\\' && i + 1 < span.Length && (span[i + 1] == '"' || span[i + 1] == '\\'))
+			var end = i;
+			while (end < text.Length && text[end] == '\\')
 			{
-				current.Append(span[i + 1]);
-				i++;
+				end++;
+			}
+
+			var count = end - i;
+			i = end - 1;
+			if (end == text.Length || text[end] != '"')
+			{
+				current.Append('\\', count);
 				continue;
 			}
 
-			current.Append(ch);
+			current.Append('\\', count / 2);
+			if (count % 2 != 0)
+			{
+				current.Append('"');
+				i = end;
+			}
 		}
 
-		if (current.Length > 0)
+		if (hasCurrent)
 		{
 			args.Add(current.ToString());
 		}
@@ -55,4 +81,3 @@ internal static class ToolArgumentSplitter
 		return args;
 	}
 }
-

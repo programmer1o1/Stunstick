@@ -3,6 +3,7 @@ using Stunstick.Core.Vpk;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
+using Stunstick.App.IO;
 using Stunstick.App.Progress;
 
 namespace Stunstick.App.Pack;
@@ -85,7 +86,7 @@ internal static class VpkPacker
 				PreloadData: file.PreloadBytes == 0 ? ReadOnlyMemory<byte>.Empty : new byte[file.PreloadBytes]))
 			.ToArray();
 
-		var treeEncoding = Encoding.ASCII;
+		var treeEncoding = Encoding.UTF8;
 		var placeholderTree = VpkDirectoryTreeWriter.Build(placeholderTreeEntries, textEncoding: treeEncoding);
 		if (placeholderTree.LongLength > uint.MaxValue)
 		{
@@ -103,13 +104,8 @@ internal static class VpkPacker
 			otherMd5SectionSize: 0,
 			signatureSectionSize: request.VpkVersion == 2 ? (uint)signatureSectionBytes.Length : 0);
 
-		await using var outputStream = new FileStream(
-			request.OutputPackagePath,
-			FileMode.Create,
-			FileAccess.ReadWrite,
-			FileShare.None,
-			bufferSize: DefaultBufferSize,
-			useAsync: true);
+		await using var output = new StagedOutputFile(request.OutputPackagePath);
+		var outputStream = output.Stream;
 
 		await outputStream.WriteAsync(header, cancellationToken);
 		await outputStream.WriteAsync(placeholderTree, cancellationToken);
@@ -189,6 +185,7 @@ internal static class VpkPacker
 
 		progress.Complete();
 		await outputStream.FlushAsync(cancellationToken);
+		await output.CommitAsync();
 	}
 
 	private static async Task PackSingleFileV2WithMd5Async(PackRequest request, CancellationToken cancellationToken)
@@ -243,7 +240,7 @@ internal static class VpkPacker
 
 		progress.SetMessage("Writing");
 
-		var treeEncoding = Encoding.ASCII;
+		var treeEncoding = Encoding.UTF8;
 		var treeEntries = files
 			.Select(file => new VpkDirectoryTreeEntry(
 				RelativePath: file.RelativePath,
@@ -276,13 +273,8 @@ internal static class VpkPacker
 		var treeMd5 = Hashing.Md5(tree);
 		var archiveSectionMd5 = Hashing.Md5(Array.Empty<byte>());
 
-		await using var outputStream = new FileStream(
-			request.OutputPackagePath,
-			FileMode.Create,
-			FileAccess.Write,
-			FileShare.None,
-			bufferSize: DefaultBufferSize,
-			useAsync: true);
+		await using var output = new StagedOutputFile(request.OutputPackagePath);
+		var outputStream = output.Stream;
 
 		using var wholeFileHasher = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
 
@@ -353,6 +345,7 @@ internal static class VpkPacker
 
 		progress.Complete();
 		await outputStream.FlushAsync(cancellationToken);
+		await output.CommitAsync();
 	}
 
 	private static async Task PackMultiFileAsync(PackRequest request, CancellationToken cancellationToken)
@@ -418,178 +411,180 @@ internal static class VpkPacker
 
 		var archives = AssignOffsetsMultiFile(files, maxArchiveSizeBytes);
 
-		var buffer = new byte[DefaultBufferSize];
-		foreach (var archive in archives)
+		// Publish the archives and their directory together, so a failed pack never leaves a mix of old and new parts.
+		var outputs = new List<StagedOutputFile>(archives.Count + 1);
+		try
 		{
-			cancellationToken.ThrowIfCancellationRequested();
-
-			archive.Path = GetArchiveFilePath(request.OutputPackagePath, (ushort)archive.ArchiveIndex);
-			var archiveDirectory = Path.GetDirectoryName(archive.Path);
-			if (!string.IsNullOrWhiteSpace(archiveDirectory))
+			var buffer = new byte[DefaultBufferSize];
+			foreach (var archive in archives)
 			{
-				Directory.CreateDirectory(archiveDirectory);
-			}
+				cancellationToken.ThrowIfCancellationRequested();
 
-			await using var archiveStream = new FileStream(
-				archive.Path,
-				FileMode.Create,
-				FileAccess.Write,
-				FileShare.None,
-				bufferSize: DefaultBufferSize,
-				useAsync: true);
+				var output = new StagedOutputFile(GetArchiveFilePath(request.OutputPackagePath, (ushort)archive.ArchiveIndex));
+				outputs.Add(output);
+				var archiveStream = output.Stream;
 
-			IncrementalHash? md5 = request.VpkVersion == 2 && request.IncludeMd5Sections
-				? IncrementalHash.CreateHash(HashAlgorithmName.MD5)
-				: null;
+				IncrementalHash? md5 = request.VpkVersion == 2 && request.IncludeMd5Sections
+					? IncrementalHash.CreateHash(HashAlgorithmName.MD5)
+					: null;
 
-			try
-			{
-				foreach (var file in archive.Files)
+				try
 				{
-					cancellationToken.ThrowIfCancellationRequested();
-					progress.SetCurrentItem(file.RelativePath);
-
-					await using var inputStream = new FileStream(
-						file.SourcePath,
-						FileMode.Open,
-						FileAccess.Read,
-						FileShare.ReadWrite,
-						bufferSize: DefaultBufferSize,
-						useAsync: true);
-
-					var crc = Crc32.InitialValue;
-
-					if (file.PreloadBytes > 0)
+					foreach (var file in archive.Files)
 					{
-						file.PreloadData = new byte[file.PreloadBytes];
-						await ReadExactAsync(inputStream, file.PreloadData, cancellationToken);
-						progress.AddCompletedBytes(file.PreloadBytes);
-						crc = Crc32.Update(crc, file.PreloadData);
-					}
+						cancellationToken.ThrowIfCancellationRequested();
+						progress.SetCurrentItem(file.RelativePath);
 
-					uint bytesWritten = 0;
+						await using var inputStream = new FileStream(
+							file.SourcePath,
+							FileMode.Open,
+							FileAccess.Read,
+							FileShare.ReadWrite,
+							bufferSize: DefaultBufferSize,
+							useAsync: true);
 
-					while (true)
-					{
-						var read = await inputStream.ReadAsync(buffer, cancellationToken);
-						if (read <= 0)
+						var crc = Crc32.InitialValue;
+
+						if (file.PreloadBytes > 0)
 						{
-							break;
+							file.PreloadData = new byte[file.PreloadBytes];
+							await ReadExactAsync(inputStream, file.PreloadData, cancellationToken);
+							progress.AddCompletedBytes(file.PreloadBytes);
+							crc = Crc32.Update(crc, file.PreloadData);
 						}
 
-						crc = Crc32.Update(crc, buffer.AsSpan(0, read));
-						progress.AddCompletedBytes(read);
-						md5?.AppendData(buffer, 0, read);
-						await archiveStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-						bytesWritten += (uint)read;
-					}
+						uint bytesWritten = 0;
 
-					if (bytesWritten != file.EntryLength)
-					{
-						throw new InvalidDataException($"Unexpected file length while packing \"{file.SourcePath}\" (expected {file.EntryLength}, wrote {bytesWritten}).");
-					}
+						while (true)
+						{
+							var read = await inputStream.ReadAsync(buffer, cancellationToken);
+							if (read <= 0)
+							{
+								break;
+							}
 
-					file.Crc32 = Crc32.Finalize(crc);
+							crc = Crc32.Update(crc, buffer.AsSpan(0, read));
+							progress.AddCompletedBytes(read);
+							md5?.AppendData(buffer, 0, read);
+							await archiveStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+							bytesWritten += (uint)read;
+						}
+
+						if (bytesWritten != file.EntryLength)
+						{
+							throw new InvalidDataException($"Unexpected file length while packing \"{file.SourcePath}\" (expected {file.EntryLength}, wrote {bytesWritten}).");
+						}
+
+						file.Crc32 = Crc32.Finalize(crc);
+					}
 				}
-			}
-			finally
-			{
-				if (md5 is not null)
+				finally
 				{
-					archive.Md5 = md5.GetHashAndReset();
-					md5.Dispose();
+					if (md5 is not null)
+					{
+						archive.Md5 = md5.GetHashAndReset();
+						md5.Dispose();
+					}
 				}
+
+				archive.Length = (uint)archiveStream.Position;
+				await output.FinishWritingAsync();
 			}
 
-			archive.Length = (uint)archiveStream.Position;
-		}
+			foreach (var file in files.Where(file => file.EntryLength == 0 && file.PreloadBytes > 0))
+			{
+				cancellationToken.ThrowIfCancellationRequested();
+				progress.SetCurrentItem(file.RelativePath);
 
-		foreach (var file in files.Where(file => file.EntryLength == 0 && file.PreloadBytes > 0))
+				await using var inputStream = new FileStream(
+					file.SourcePath,
+					FileMode.Open,
+					FileAccess.Read,
+					FileShare.ReadWrite,
+					bufferSize: DefaultBufferSize,
+					useAsync: true);
+
+				var crc = Crc32.InitialValue;
+				file.PreloadData = new byte[file.PreloadBytes];
+				await ReadExactAsync(inputStream, file.PreloadData, cancellationToken);
+				progress.AddCompletedBytes(file.PreloadBytes);
+				crc = Crc32.Update(crc, file.PreloadData);
+				file.Crc32 = Crc32.Finalize(crc);
+			}
+
+			var treeEncoding = Encoding.UTF8;
+			var treeEntries = files
+				.Select(file => new VpkDirectoryTreeEntry(
+					RelativePath: file.RelativePath,
+					Crc32: file.Crc32,
+					PreloadBytes: file.PreloadBytes,
+					ArchiveIndex: file.ArchiveIndex,
+					EntryOffset: file.EntryOffset,
+					EntryLength: file.EntryLength,
+					PreloadData: file.PreloadBytes == 0 ? ReadOnlyMemory<byte>.Empty : file.PreloadData))
+				.ToArray();
+
+			var tree = VpkDirectoryTreeWriter.Build(treeEntries, textEncoding: treeEncoding);
+			if (tree.LongLength > uint.MaxValue)
+			{
+				throw new NotSupportedException("VPK directory tree is too large.");
+			}
+
+			var signature = outputExtension == ".fpx" ? VpkConstants.FpxSignature : VpkConstants.VpkSignature;
+
+			var archiveMd5Section = request.VpkVersion == 2 && request.IncludeMd5Sections
+				? BuildArchiveMd5Section(archives)
+				: Array.Empty<byte>();
+
+			var otherMd5Section = request.VpkVersion == 2 && request.IncludeMd5Sections
+				? BuildOtherMd5Section(headerPrefixBytes: null, tree, archiveMd5Section)
+				: Array.Empty<byte>();
+
+			var header = BuildHeader(
+				signature,
+				request.VpkVersion,
+				treeSize: (uint)tree.Length,
+				fileDataSectionSize: 0,
+				archiveMd5SectionSize: (uint)archiveMd5Section.Length,
+				otherMd5SectionSize: (uint)otherMd5Section.Length,
+				signatureSectionSize: request.VpkVersion == 2 ? (uint)signatureSectionBytes.Length : 0);
+
+			if (request.VpkVersion == 2 && request.IncludeMd5Sections)
+			{
+				otherMd5Section = BuildOtherMd5Section(header, tree, archiveMd5Section);
+			}
+
+			var directoryOutput = new StagedOutputFile(request.OutputPackagePath);
+			outputs.Add(directoryOutput);
+			var directoryStream = directoryOutput.Stream;
+
+			await directoryStream.WriteAsync(header, cancellationToken);
+			await directoryStream.WriteAsync(tree, cancellationToken);
+
+			if (request.VpkVersion == 2 && request.IncludeMd5Sections)
+			{
+				await directoryStream.WriteAsync(archiveMd5Section, cancellationToken);
+				await directoryStream.WriteAsync(otherMd5Section, cancellationToken);
+			}
+
+			if (signatureSectionBytes.Length > 0)
+			{
+				await directoryStream.WriteAsync(signatureSectionBytes, cancellationToken);
+			}
+
+			progress.Complete();
+			foreach (var output in outputs)
+			{
+				await output.CommitAsync();
+			}
+		}
+		finally
 		{
-			cancellationToken.ThrowIfCancellationRequested();
-			progress.SetCurrentItem(file.RelativePath);
-
-			await using var inputStream = new FileStream(
-				file.SourcePath,
-				FileMode.Open,
-				FileAccess.Read,
-				FileShare.ReadWrite,
-				bufferSize: DefaultBufferSize,
-				useAsync: true);
-
-			var crc = Crc32.InitialValue;
-			file.PreloadData = new byte[file.PreloadBytes];
-			await ReadExactAsync(inputStream, file.PreloadData, cancellationToken);
-			progress.AddCompletedBytes(file.PreloadBytes);
-			crc = Crc32.Update(crc, file.PreloadData);
-			file.Crc32 = Crc32.Finalize(crc);
+			foreach (var output in outputs)
+			{
+				await output.DisposeAsync();
+			}
 		}
-
-		var treeEncoding = Encoding.ASCII;
-		var treeEntries = files
-			.Select(file => new VpkDirectoryTreeEntry(
-				RelativePath: file.RelativePath,
-				Crc32: file.Crc32,
-				PreloadBytes: file.PreloadBytes,
-				ArchiveIndex: file.ArchiveIndex,
-				EntryOffset: file.EntryOffset,
-				EntryLength: file.EntryLength,
-				PreloadData: file.PreloadBytes == 0 ? ReadOnlyMemory<byte>.Empty : file.PreloadData))
-			.ToArray();
-
-		var tree = VpkDirectoryTreeWriter.Build(treeEntries, textEncoding: treeEncoding);
-		if (tree.LongLength > uint.MaxValue)
-		{
-			throw new NotSupportedException("VPK directory tree is too large.");
-		}
-
-		var signature = outputExtension == ".fpx" ? VpkConstants.FpxSignature : VpkConstants.VpkSignature;
-
-		var archiveMd5Section = request.VpkVersion == 2 && request.IncludeMd5Sections
-			? BuildArchiveMd5Section(archives)
-			: Array.Empty<byte>();
-
-		var otherMd5Section = request.VpkVersion == 2 && request.IncludeMd5Sections
-			? BuildOtherMd5Section(headerPrefixBytes: null, tree, archiveMd5Section)
-			: Array.Empty<byte>();
-
-		var header = BuildHeader(
-			signature,
-			request.VpkVersion,
-			treeSize: (uint)tree.Length,
-			fileDataSectionSize: 0,
-			archiveMd5SectionSize: (uint)archiveMd5Section.Length,
-			otherMd5SectionSize: (uint)otherMd5Section.Length,
-			signatureSectionSize: request.VpkVersion == 2 ? (uint)signatureSectionBytes.Length : 0);
-
-		if (request.VpkVersion == 2 && request.IncludeMd5Sections)
-		{
-			otherMd5Section = BuildOtherMd5Section(header, tree, archiveMd5Section);
-		}
-
-		await using var directoryStream = new FileStream(
-			request.OutputPackagePath,
-			FileMode.Create,
-			FileAccess.Write,
-			FileShare.None,
-			bufferSize: DefaultBufferSize,
-			useAsync: true);
-
-		await directoryStream.WriteAsync(header, cancellationToken);
-		await directoryStream.WriteAsync(tree, cancellationToken);
-
-		if (request.VpkVersion == 2 && request.IncludeMd5Sections)
-		{
-			await directoryStream.WriteAsync(archiveMd5Section, cancellationToken);
-			await directoryStream.WriteAsync(otherMd5Section, cancellationToken);
-		}
-
-		if (signatureSectionBytes.Length > 0)
-		{
-			await directoryStream.WriteAsync(signatureSectionBytes, cancellationToken);
-		}
-
-		progress.Complete();
 	}
 
 	private static async Task<uint> ComputeCrc32Async(string path, byte[] buffer, CancellationToken cancellationToken)
@@ -855,6 +850,11 @@ internal static class VpkPacker
 				continue;
 			}
 
+			if (SystemMetadataFiles.Contains(fullPath))
+			{
+				continue;
+			}
+
 			var fileInfo = new FileInfo(fullPath);
 			if (fileInfo.Length > uint.MaxValue)
 			{
@@ -909,8 +909,7 @@ internal static class VpkPacker
 
 			archives.Add(new ArchiveToWrite(
 				archiveIndex,
-				currentFiles.ToArray(),
-				string.Empty));
+				currentFiles.ToArray()));
 
 			currentFiles = new List<FileToPack>();
 		}
@@ -924,12 +923,8 @@ internal static class VpkPacker
 				continue;
 			}
 
-			if (file.EntryLength > maxArchiveSize)
-			{
-				throw new InvalidDataException($"File \"{file.RelativePath}\" ({file.EntryLength} bytes) exceeds max archive size ({maxArchiveSize} bytes).");
-			}
-
-			if (archiveOffset > 0 && maxArchiveSize - archiveOffset < file.EntryLength)
+			// A file cannot be split. One that is larger than an archive should be gets an archive of its own, as with Valve's tool.
+			if (archiveOffset > 0 && (archiveOffset >= maxArchiveSize || maxArchiveSize - archiveOffset < file.EntryLength))
 			{
 				FinishArchive();
 				archiveIndex = checked((ushort)(archiveIndex + 1));
@@ -1006,16 +1001,14 @@ internal static class VpkPacker
 
 	private sealed class ArchiveToWrite
 	{
-		public ArchiveToWrite(uint archiveIndex, FileToPack[] files, string path)
+		public ArchiveToWrite(uint archiveIndex, FileToPack[] files)
 		{
 			ArchiveIndex = archiveIndex;
 			Files = files;
-			Path = path;
 		}
 
 		public uint ArchiveIndex { get; }
 		public FileToPack[] Files { get; }
-		public string Path { get; set; }
 		public uint Length { get; set; }
 		public byte[]? Md5 { get; set; }
 	}

@@ -46,7 +46,7 @@ public static class MdlReader
 		var id = reader.ReadUInt32();
 		if (id != MdlConstants.Idst)
 		{
-			throw new NotSupportedException("Unsupported MDL (expected IDST signature).");
+			throw new NotSupportedException(MdlConstants.DescribeUnsupportedSignature(id));
 		}
 
 		var version = reader.ReadInt32();

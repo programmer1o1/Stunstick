@@ -1,39 +1,11 @@
 using Stunstick.App;
 using Stunstick.App.Inspect;
+using Stunstick.App.Pack;
 using Stunstick.App.Toolchain;
 using Stunstick.App.Workshop;
+using Stunstick.Cli;
+using Stunstick.SteamPipe;
 using System.Text;
-using System.Text.Json;
-using System.Text.Json.Serialization.Metadata;
-
-static int PrintUsage(TextWriter writer)
-{
-	writer.WriteLine("Stunstick");
-	writer.WriteLine("Fork by programmer1o1");
-	writer.WriteLine();
-	writer.WriteLine("Usage:");
-	writer.WriteLine("  stunstick decompile --mdl <pathOrFolder> --out <dir> [--recursive] [--mdl-version <n>] [--anims|--no-anims] [--anims-same-folder] [--declare-sequence-qci] [--vta] [--strip-smd-material-path] [--mixed-case-qc|--lowercase-qc] [--qc-group-qci] [--qc-skinfamily-multi-line] [--qc-texturegroup-all-materials] [--no-qc-definebones] [--non-valve-uv|--valve-uv] [--flat-output] [--prefix-mesh-with-model-name] [--stricter-format|--no-stricter-format] [--no-physics-indent] [--debug-info] [--no-qc] [--no-ref-smds] [--no-lods] [--no-physics] [--no-texture-bmps] [--no-vrd] [--log]");
-	writer.WriteLine("  stunstick unpack --in <path> --out <dir> [--verify] [--verify-md5] [--log]");
-	writer.WriteLine("  stunstick pack --in <dir> --out <path> [--multi-file] [--split-mb <mb>] [--preload-bytes <n>] [--vpk-version <1|2>] [--with-md5] [--vpk-tool <path>] [--gmad <path>] [--game <dir>] [--steam-appid <id>] [--steam-root <dir>] [--wine-prefix <dir>] [--wine <cmd>] [--opts <text>] [--gma-tags <csv>] [--ignore-whitelist-warnings] [--log]");
-	writer.WriteLine("  stunstick pack --batch --in <parentDir> --out <dir> [--type <vpk|fpx|gma>] [--multi-file] [--split-mb <mb>] [--preload-bytes <n>] [--vpk-version <1|2>] [--with-md5] [--vpk-tool <path>] [--gmad <path>] [--game <dir>] [--steam-appid <id>] [--steam-root <dir>] [--wine-prefix <dir>] [--wine <cmd>] [--opts <text>] [--gma-tags <csv>] [--ignore-whitelist-warnings] [--log]");
-	writer.WriteLine("  stunstick inspect <path> [--no-hash] [--mdl-version <n>]");
-	writer.WriteLine("  stunstick compile --qc <pathOrFolder> [--recursive] [--studiomdl <path>] [--game <dir>] [--steam-appid <id>] [--steam-root <dir>] [--wine-prefix <dir>] [--wine <cmd>] [--no-nop4] [--no-verbose] [--definebones] [--definebones-write-qci] [--definebones-qci <name>] [--definebones-overwrite-qci] [--definebones-modify-qc] [--opts <text>] [--copy-to <dir>] [--log]");
-	writer.WriteLine("  stunstick view --mdl <path> [--hlmv <path>] [--game <dir>] [--steam-appid <id>] [--steam-root <dir>] [--wine-prefix <dir>] [--wine <cmd>] [--replacement]");
-	writer.WriteLine("  stunstick download --id <idOrLink> --out <dir> [--appid <id>] [--steam-root <dir>] [--with-title] [--no-id] [--fetch-details] [--append-updated] [--keep-spaces] [--no-convert] [--overwrite] [--steamworks] [--steampipe <path>] [--steamcmd-fallback] [--steamcmd <path>] [--steamcmd-user <name>] [--steamcmd-install <dir>]");
-	writer.WriteLine("  stunstick publish --appid <id> --content <path> --preview <file> --title <text> --description <text> --change-note <text> [--published-id <id>] [--visibility <public|friends|private|unlisted>] [--tags <csv>] [--content-type <text>] [--content-tags <csv>] [--extra-preview <file>]... [--remove-preview <index>]... [--pack-vpk] [--steamworks] [--steampipe <path>] [--steamcmd-user <name>] [--vdf <path>] [--steamcmd <path>]");
-	writer.WriteLine("  stunstick delete --appid <id> --published-id <id> [--steampipe <path>]");
-	writer.WriteLine("  stunstick workshop list --appid <id> [--page <n>] [--steampipe <path>]");
-	writer.WriteLine("  stunstick workshop quota --appid <id> [--steampipe <path>]");
-	writer.WriteLine("  stunstick steam list [--steam-root <dir>]");
-	writer.WriteLine();
-	writer.WriteLine("Notes:");
-	writer.WriteLine("  - On macOS/Linux, .exe tools run via Wine by default; native binaries are used when available.");
-	writer.WriteLine("  - Packing to .gma uses the built-in GMA writer (requires addon.json). Pass --gmad or --opts to run external GMAD instead.");
-	writer.WriteLine("  - Unpack supports .vpk/.fpx/.gma/.apk/.hfs. --verify-md5 applies to VPK v2 MD5 sections only.");
-	writer.WriteLine("  - Decompile writes QC + SMDs when matching .vvd/.vtx files exist next to the .mdl (or are embedded in v53 MDLs).");
-	writer.WriteLine("  - Workshop download uses local cache when available; on cache miss it will try web download (Steam file_url) and optionally Steamworks (--steamworks) or SteamCMD (--steamcmd-fallback).");
-	return 2;
-}
 
 static Task<string?> PromptSteamCmdAsync(SteamCmdPrompt prompt, CancellationToken cancellationToken)
 {
@@ -167,8 +139,15 @@ static IReadOnlyList<string> ParseCsvOrLines(string? input)
 static int PrintError(string message)
 {
 	Console.Error.WriteLine(message);
-	Console.Error.WriteLine();
 	return 1;
+}
+
+static int PrintUsageError(string message, string? command = null)
+{
+	Console.Error.WriteLine(message);
+	Console.Error.WriteLine();
+	CliUsage.Print(Console.Error, command);
+	return 2;
 }
 
 static PackBatchOutputType ParsePackBatchOutputType(string? type)
@@ -227,7 +206,7 @@ static string? ResolveGameDirectory(string? gameDir, uint? steamAppId, string? s
 	return ToolchainDiscovery.FindPreferredGameDirectory(preset.GameDirectory, preset.AppId) ?? preset.GameDirectory;
 }
 
-static void EnsureGmaAddonJson(string inputDirectory, string? tagsText)
+static void EnsureGmaAddonJson(string inputDirectory, string? type, string? tagsText)
 {
 	var addonJsonPath = Path.Combine(inputDirectory, "addon.json");
 	if (File.Exists(addonJsonPath))
@@ -241,22 +220,7 @@ static void EnsureGmaAddonJson(string inputDirectory, string? tagsText)
 		title = "addon";
 	}
 
-	var tags = ParseCsvOrLines(tagsText);
-	var ignore = Array.Empty<string>();
-
-	var json = JsonSerializer.Serialize(
-		new
-		{
-			title,
-			description = "",
-			author = "",
-			version = 1,
-			tags,
-			ignore
-		},
-		new JsonSerializerOptions { WriteIndented = true, TypeInfoResolver = new DefaultJsonTypeInfoResolver() });
-
-	File.WriteAllText(addonJsonPath, json);
+	File.WriteAllText(addonJsonPath, GmaAddonJson.Create(title, type, tags: ParseCsvOrLines(tagsText)));
 	Console.WriteLine($"Pack: wrote addon.json: {addonJsonPath}");
 }
 
@@ -473,30 +437,58 @@ static string GetModelsSubpath(string modelNamePath)
 	return Path.Combine(parts[start..directoryCount]);
 }
 
-if (args.Length == 0 || HasFlag(args, "--help") || HasFlag(args, "-h"))
+if (args.FirstOrDefault() == SteamPipeClient.HelperArgument)
 {
-	return PrintUsage(Console.Out);
+	return await SteamPipeProgram.Main(args[1..]);
+}
+
+if (args.Length == 0 || args[0] == "help" || HasFlag(args, "--help") || HasFlag(args, "-h"))
+{
+	CliUsage.Print(Console.Out, args.FirstOrDefault());
+	return 0;
 }
 
 if (HasFlag(args, "--version"))
 {
-	Console.WriteLine("Stunstick.Cli 0.1 (scaffold)");
+	Console.WriteLine($"Stunstick {AppInfo.Version}");
 	return 0;
 }
 
-var app = new StunstickApplication(new ToolchainLauncher(new SystemProcessLauncher()));
-var cancellationToken = CancellationToken.None;
+if (!CliUsage.IsCommand(args[0]))
+{
+	return PrintUsageError($"Unknown command: \"{args[0]}\".");
+}
 
+foreach (var option in CliUsage.FindUnknownOptions(args))
+{
+	Console.Error.WriteLine($"Warning: \"{option}\" is not an option of \"stunstick {args[0]}\" and has no effect.");
+}
+
+var app = new StunstickApplication(new ToolchainLauncher(new SystemProcessLauncher()));
+
+// The first Ctrl+C stops the work and removes unfinished files. The second one ends the program at once.
+using var cancellation = new CancellationTokenSource();
+var cancellationToken = cancellation.Token;
+Console.CancelKeyPress += (_, e) =>
+{
+	if (!cancellation.IsCancellationRequested)
+	{
+		e.Cancel = true;
+		cancellation.Cancel();
+	}
+};
+
+var output = new ConsoleOutput();
+
+	var command = args[0];
 	try
 	{
-		var command = args[0];
-
 		if (string.Equals(command, "steam", StringComparison.Ordinal))
 		{
 			var subcommand = args.Length >= 2 ? args[1] : string.Empty;
 			if (!string.Equals(subcommand, "list", StringComparison.Ordinal))
 			{
-				return PrintUsage(Console.Out);
+				return PrintUsageError("A required option is missing.", command);
 			}
 
 			var steamRoot = GetOptionValue(args, "--steam-root");
@@ -532,7 +524,7 @@ var cancellationToken = CancellationToken.None;
 
 			if (string.IsNullOrWhiteSpace(subcommand) || string.IsNullOrWhiteSpace(appIdText))
 			{
-				return PrintUsage(Console.Out);
+				return PrintUsageError("A required option is missing.", command);
 			}
 
 			if (!uint.TryParse(appIdText, out var appId) || appId == 0)
@@ -553,7 +545,7 @@ var cancellationToken = CancellationToken.None;
 					new WorkshopListRequest(
 						AppId: appId,
 						Page: page,
-						Output: new Progress<string>(Console.WriteLine),
+						Output: output,
 						SteamPipePath: steamPipePath),
 					cancellationToken);
 
@@ -575,7 +567,7 @@ var cancellationToken = CancellationToken.None;
 				var result = await app.GetWorkshopQuotaAsync(
 					new WorkshopQuotaRequest(
 						AppId: appId,
-						Output: new Progress<string>(Console.WriteLine),
+						Output: output,
 						SteamPipePath: steamPipePath),
 					cancellationToken);
 
@@ -586,7 +578,7 @@ var cancellationToken = CancellationToken.None;
 				return 0;
 			}
 
-			return PrintUsage(Console.Out);
+			return PrintUsageError("A required option is missing.", command);
 		}
 
 			if (string.Equals(command, "download", StringComparison.Ordinal))
@@ -595,7 +587,7 @@ var cancellationToken = CancellationToken.None;
 				var outputDirectory = GetOptionValue(args, "--out");
 			if (string.IsNullOrWhiteSpace(idOrLink) || string.IsNullOrWhiteSpace(outputDirectory))
 			{
-				return PrintUsage(Console.Out);
+				return PrintUsageError("A required option is missing.", command);
 			}
 
 			uint appId = 4000;
@@ -633,7 +625,7 @@ var cancellationToken = CancellationToken.None;
 						FetchDetails: fetchDetails,
 						OverwriteExisting: HasFlag(args, "--overwrite"),
 						NamingOptions: naming,
-						Output: new Progress<string>(Console.WriteLine),
+						Output: output,
 						UseSteamworksWhenNotCached: steamworksFallback,
 						UseSteamCmdWhenNotCached: steamCmdFallback,
 						SteamCmdPath: steamCmdPath,
@@ -672,7 +664,7 @@ var cancellationToken = CancellationToken.None;
 				string.IsNullOrWhiteSpace(changeNote) ||
 				(!useSteamworks && string.IsNullOrWhiteSpace(steamCmdUser)))
 			{
-				return PrintUsage(Console.Out);
+				return PrintUsageError("A required option is missing.", command);
 			}
 
 			if (!uint.TryParse(appIdText, out var appId) || appId == 0)
@@ -785,7 +777,7 @@ var cancellationToken = CancellationToken.None;
 					Tags: tags,
 					ContentType: contentType,
 					ContentTags: contentTags,
-					Output: new Progress<string>(Console.WriteLine),
+					Output: output,
 					SteamCmdPromptAsync: PromptSteamCmdAsync,
 					UseSteamworks: useSteamworks,
 					SteamPipePath: steamPipePath,
@@ -807,7 +799,7 @@ var cancellationToken = CancellationToken.None;
 
 			if (string.IsNullOrWhiteSpace(appIdText) || string.IsNullOrWhiteSpace(publishedIdText))
 			{
-				return PrintUsage(Console.Out);
+				return PrintUsageError("A required option is missing.", command);
 			}
 
 			if (!uint.TryParse(appIdText, out var appId) || appId == 0)
@@ -825,7 +817,7 @@ var cancellationToken = CancellationToken.None;
 					AppId: appId,
 					PublishedFileId: publishedFileId,
 					SteamPipePath: steamPipePath,
-					Output: new Progress<string>(Console.WriteLine)),
+					Output: output),
 				cancellationToken);
 
 			Console.WriteLine($"Deleted PublishedFileId: {publishedFileId}");
@@ -838,7 +830,7 @@ var cancellationToken = CancellationToken.None;
 					var outputDirectory = GetOptionValue(args, "--out");
 					if (string.IsNullOrWhiteSpace(mdlPath) || string.IsNullOrWhiteSpace(outputDirectory))
 			{
-				return PrintUsage(Console.Out);
+				return PrintUsageError("A required option is missing.", command);
 			}
 
 					var writeLogFile = HasFlag(args, "--log");
@@ -932,14 +924,10 @@ var cancellationToken = CancellationToken.None;
 							Console.WriteLine($"Decompiled: {file}");
 							logWriter?.WriteLine($"Decompiled: {file}");
 						}
-						catch (OperationCanceledException)
-						{
-							throw;
-						}
-						catch (Exception ex)
+						catch (Exception ex) when (ex is not OperationCanceledException)
 						{
 							failures++;
-							var msg = $"Decompile failed: {file}: {ex.Message}";
+							var msg = $"Decompile failed: {file}: {AppInfo.Describe(ex)}";
 							Console.Error.WriteLine(msg);
 							logWriter?.WriteLine(msg);
 						}
@@ -956,18 +944,17 @@ var cancellationToken = CancellationToken.None;
 
 				if (!File.Exists(mdlPath))
 				{
-					return PrintError("MDL file/folder not found.");
+					return PrintError($"MDL file/folder not found: \"{mdlPath}\".");
 				}
 
 				try
 				{
 					await app.DecompileAsync(new Stunstick.App.Decompile.DecompileRequest(mdlPath, outputDirectory, options), cancellationToken);
 				}
-				catch (Exception ex)
+				catch (Exception ex) when (ex is not OperationCanceledException)
 				{
-					logWriter?.WriteLine($"ERROR: {ex.Message}");
-					Console.Error.WriteLine(ex.Message);
-					return 1;
+					logWriter?.WriteLine($"ERROR: {AppInfo.Describe(ex)}");
+					return PrintError($"Error: {AppInfo.Describe(ex)}");
 				}
 				var modelName = Path.GetFileNameWithoutExtension(mdlPath);
 				var outputPath = options.FolderForEachModel && !string.IsNullOrWhiteSpace(modelName)
@@ -995,7 +982,7 @@ var cancellationToken = CancellationToken.None;
 		var outputDirectory = GetOptionValue(args, "--out");
 		if (string.IsNullOrWhiteSpace(packagePath) || string.IsNullOrWhiteSpace(outputDirectory))
 		{
-			return PrintUsage(Console.Out);
+			return PrintUsageError("A required option is missing.", command);
 		}
 
 		var verify = HasFlag(args, "--verify");
@@ -1013,7 +1000,7 @@ var cancellationToken = CancellationToken.None;
 		var outputPath = GetOptionValue(args, "--out");
 		if (string.IsNullOrWhiteSpace(inputDirectory) || string.IsNullOrWhiteSpace(outputPath))
 		{
-			return PrintUsage(Console.Out);
+			return PrintUsageError("A required option is missing.", command);
 			}
 	
 			var multiFile = HasFlag(args, "--multi-file");
@@ -1050,6 +1037,7 @@ var cancellationToken = CancellationToken.None;
 		}
 	}
 
+	var gmaType = GetOptionValue(args, "--gma-type");
 	var gmaTagsText = GetOptionValue(args, "--gma-tags");
 	var ignoreWhitelist = HasFlag(args, "--ignore-whitelist-warnings");
 
@@ -1077,6 +1065,11 @@ var cancellationToken = CancellationToken.None;
 		var winePrefix = GetOptionValue(args, "--wine-prefix");
 		var wineCommand = GetOptionValue(args, "--wine") ?? "wine";
 
+		if (!Directory.Exists(inputDirectory))
+		{
+			return PrintError($"Input folder not found: \"{inputDirectory}\".");
+		}
+
 		if (batch)
 		{
 			PackBatchOutputType outputType;
@@ -1087,11 +1080,6 @@ var cancellationToken = CancellationToken.None;
 			catch (Exception ex)
 			{
 				return PrintError(ex.Message);
-			}
-
-			if (!Directory.Exists(inputDirectory))
-			{
-				return PrintError("Input folder not found.");
 			}
 
 			try
@@ -1105,7 +1093,7 @@ var cancellationToken = CancellationToken.None;
 
 			if (!Directory.Exists(outputPath))
 			{
-				return PrintError("Output folder not found.");
+				return PrintError($"Output folder not found: \"{outputPath}\".");
 			}
 
 			if (outputType == PackBatchOutputType.Gma && (multiFile || withMd5 || maxArchiveSizeBytes is not null || vpkVersion != 1 || preloadBytes != 0))
@@ -1138,7 +1126,7 @@ var cancellationToken = CancellationToken.None;
 				{
 					if (outputType == PackBatchOutputType.Gma)
 					{
-						EnsureGmaAddonJson(childFolder, gmaTagsText);
+						EnsureGmaAddonJson(childFolder, gmaType, gmaTagsText);
 					}
 
 					await app.PackAsync(
@@ -1158,16 +1146,17 @@ var cancellationToken = CancellationToken.None;
 							WineOptions: new WineOptions(Prefix: winePrefix, WineCommand: wineCommand),
 							WriteLogFile: writeLogFile,
 							DirectOptions: directOptions,
-							IgnoreWhitelistWarnings: ignoreWhitelist),
+							IgnoreWhitelistWarnings: ignoreWhitelist,
+				ReportWarning: warning => Console.Error.WriteLine($"Warning: {warning}")),
 						cancellationToken);
 
 					successes++;
 					Console.WriteLine($"Packed: {childName} -> {outputFilePath}");
 				}
-				catch (Exception ex)
+				catch (Exception ex) when (ex is not OperationCanceledException)
 				{
 					failures++;
-					Console.Error.WriteLine($"Pack failed: {childName}: {ex.Message}");
+					Console.Error.WriteLine($"Pack failed: {childName}: {AppInfo.Describe(ex)}");
 				}
 			}
 
@@ -1177,7 +1166,7 @@ var cancellationToken = CancellationToken.None;
 
 		if (string.Equals(Path.GetExtension(outputPath), ".gma", StringComparison.OrdinalIgnoreCase))
 		{
-			EnsureGmaAddonJson(inputDirectory, gmaTagsText);
+			EnsureGmaAddonJson(inputDirectory, gmaType, gmaTagsText);
 		}
 
 		await app.PackAsync(
@@ -1197,7 +1186,8 @@ var cancellationToken = CancellationToken.None;
 				WineOptions: new WineOptions(Prefix: winePrefix, WineCommand: wineCommand),
 				WriteLogFile: writeLogFile,
 				DirectOptions: directOptions,
-				IgnoreWhitelistWarnings: ignoreWhitelist),
+				IgnoreWhitelistWarnings: ignoreWhitelist,
+				ReportWarning: warning => Console.Error.WriteLine($"Warning: {warning}")),
 			cancellationToken);
 	Console.WriteLine($"Packed to: {outputPath}");
 	return 0;
@@ -1207,13 +1197,13 @@ var cancellationToken = CancellationToken.None;
 	{
 		if (args.Length < 2)
 		{
-			return PrintUsage(Console.Out);
+			return PrintUsageError("A required option is missing.", command);
 		}
 
 		var path = GetPositionalValue(args, 1);
 		if (string.IsNullOrWhiteSpace(path))
 		{
-			return PrintUsage(Console.Out);
+			return PrintUsageError("A required option is missing.", command);
 		}
 
 		var fullPath = Path.GetFullPath(path);
@@ -1358,7 +1348,7 @@ var cancellationToken = CancellationToken.None;
 				var qcPath = GetOptionValue(args, "--qc");
 				if (string.IsNullOrWhiteSpace(qcPath))
 			{
-				return PrintUsage(Console.Out);
+				return PrintUsageError("A required option is missing.", command);
 			}
 
 				var gameDirectory = GetOptionValue(args, "--game");
@@ -1390,7 +1380,7 @@ var cancellationToken = CancellationToken.None;
 				var steamRoot = GetOptionValue(args, "--steam-root");
 				if (string.IsNullOrWhiteSpace(studioMdlPath) && string.IsNullOrWhiteSpace(gameDirectory) && steamAppId is null)
 				{
-					return PrintUsage(Console.Out);
+					return PrintUsageError("Pass --studiomdl, --game or --steam-appid, so Stunstick knows which compiler to use.", command);
 				}
 
 				var resolvedGameDir = ResolveGameDirectory(gameDirectory, steamAppId, steamRoot);
@@ -1458,13 +1448,13 @@ var cancellationToken = CancellationToken.None;
 										DefineBonesModifyQcFile: defineBonesModifyQc,
 										DirectOptions: directOptions,
 										WriteLogFile: writeLogFile,
-										Output: new Progress<string>(Console.WriteLine)),
+										Output: output),
 									cancellationToken);
 						}
-						catch (Exception ex)
+						catch (Exception ex) when (ex is not OperationCanceledException)
 						{
 							failures++;
-								Console.Error.WriteLine($"Compile failed: {qcFile}: {ex.Message}");
+								Console.Error.WriteLine($"Compile failed: {qcFile}: {AppInfo.Describe(ex)}");
 								continue;
 							}
 
@@ -1481,10 +1471,10 @@ var cancellationToken = CancellationToken.None;
 								{
 									CopyCompileOutputs(qcFile, resolvedGameDir!, copyTo!, cancellationToken);
 								}
-								catch (Exception ex)
+								catch (Exception ex) when (ex is not OperationCanceledException)
 								{
 									failures++;
-									Console.Error.WriteLine($"Compile copy failed: {qcFile}: {ex.Message}");
+									Console.Error.WriteLine($"Compile copy failed: {qcFile}: {AppInfo.Describe(ex)}");
 								}
 							}
 						}
@@ -1495,7 +1485,7 @@ var cancellationToken = CancellationToken.None;
 
 				if (!File.Exists(qcPath))
 				{
-					return PrintError("QC file/folder not found.");
+					return PrintError($"QC file/folder not found: \"{qcPath}\".");
 				}
 
 					var exitCode = await app.CompileWithStudioMdlAsync(
@@ -1515,7 +1505,7 @@ var cancellationToken = CancellationToken.None;
 							DefineBonesModifyQcFile: defineBonesModifyQc,
 							DirectOptions: directOptions,
 							WriteLogFile: writeLogFile,
-								Output: new Progress<string>(Console.WriteLine)),
+								Output: output),
 							cancellationToken);
 
 					if (exitCode != 0)
@@ -1529,9 +1519,9 @@ var cancellationToken = CancellationToken.None;
 						{
 							CopyCompileOutputs(qcPath, resolvedGameDir!, copyTo!, cancellationToken);
 						}
-						catch (Exception ex)
+						catch (Exception ex) when (ex is not OperationCanceledException)
 						{
-							Console.Error.WriteLine($"Compile copy failed: {ex.Message}");
+							Console.Error.WriteLine($"Compile copy failed: {AppInfo.Describe(ex)}");
 							return 1;
 						}
 					}
@@ -1545,7 +1535,7 @@ var cancellationToken = CancellationToken.None;
 			var mdlPath = GetOptionValue(args, "--mdl");
 			if (string.IsNullOrWhiteSpace(mdlPath))
 			{
-				return PrintUsage(Console.Out);
+				return PrintUsageError("A required option is missing.", command);
 			}
 
 			var gameDirectory = GetOptionValue(args, "--game");
@@ -1564,7 +1554,7 @@ var cancellationToken = CancellationToken.None;
 			var steamRoot = GetOptionValue(args, "--steam-root");
 			if (string.IsNullOrWhiteSpace(hlmvPath) && string.IsNullOrWhiteSpace(gameDirectory) && steamAppId is null)
 			{
-				return PrintUsage(Console.Out);
+				return PrintUsageError("Pass --hlmv, --game or --steam-appid, so Stunstick knows which model viewer to use.", command);
 			}
 
 			var winePrefix = GetOptionValue(args, "--wine-prefix");
@@ -1585,27 +1575,27 @@ var cancellationToken = CancellationToken.None;
 			return exitCode;
 		}
 
-	return PrintUsage(Console.Out);
+	return PrintUsageError("A required option is missing.", command);
 }
-catch (FileNotFoundException ex)
+catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
 {
-	return PrintError(ex.Message);
+	Console.Error.WriteLine("Canceled.");
+	return 130;
 }
-catch (InvalidDataException ex)
+catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException
+	or NotImplementedException or NotSupportedException or System.ComponentModel.Win32Exception)
 {
-	return PrintError(ex.Message);
-}
-catch (NotImplementedException ex)
-{
-	return PrintError(ex.Message);
-}
-catch (NotSupportedException ex)
-{
-	return PrintError(ex.Message);
+	return PrintError($"Error: {AppInfo.Describe(ex)}");
 }
 catch (Exception ex)
 {
-	return PrintError(ex.ToString());
+	return PrintError($"Unexpected error: {ex}");
+}
+
+/// <summary>Writes each line at once. Progress&lt;T&gt; would write them later, in any order, and could lose the last ones.</summary>
+internal sealed class ConsoleOutput : IProgress<string>
+{
+	public void Report(string value) => Console.WriteLine(value);
 }
 
 enum PackBatchOutputType

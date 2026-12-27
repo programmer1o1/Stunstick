@@ -151,7 +151,7 @@ public static class VpkDirectoryFileReader
 						reader.BaseStream.Seek(preloadBytes, SeekOrigin.Current);
 					}
 
-					var relativePath = BuildRelativePath(directoryPath, fileName, extension);
+					var relativePath = VpkEntryPath.Combine(directoryPath, fileName, extension);
 					entries.Add(new VpkEntry(
 						RelativePath: relativePath,
 						Crc32: crc32,
@@ -264,17 +264,6 @@ public static class VpkDirectoryFileReader
 			Signature: signatureSectionBytes.Slice(signatureOffset, signatureLength));
 	}
 
-	private static string BuildRelativePath(string directoryPath, string fileName, string extension)
-	{
-		var file = $"{fileName}.{extension}";
-		if (directoryPath == " ")
-		{
-			return file;
-		}
-
-		return $"{directoryPath}/{file}";
-	}
-
 	private static string ReadNullTerminatedString(BinaryReader reader, Encoding encoding)
 	{
 		var bytes = new List<byte>(capacity: 32);
@@ -302,6 +291,12 @@ public static class VpkDirectoryFileReader
 		if (length == 0)
 		{
 			return Array.Empty<byte>();
+		}
+
+		// Check before allocating: a damaged header can claim a section of up to 2 GB.
+		if (length > stream.Length - stream.Position)
+		{
+			throw new InvalidDataException("VPK is truncated or damaged: a section is larger than the file.");
 		}
 
 		var buffer = new byte[length];

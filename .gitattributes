@@ -1,2 +1,11 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Scripts also run on Windows runners, where bash needs LF line endings.
+*.sh text eol=lf
+
+# Compiled models
+*.mdl binary
+*.phy binary
+*.vtx binary
+*.vvd binary

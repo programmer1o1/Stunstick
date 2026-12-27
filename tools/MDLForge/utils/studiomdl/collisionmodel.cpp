@@ -262,6 +262,7 @@ public:
 	int						m_totalVerts;
 	char					m_rootName[128];
 	bool					m_allowConcave;
+	bool					m_allowConcavePerJoint;
 	int						m_maxConvexPieces;
 	bool					m_isMassCenterForced;
 	bool					m_noSelfCollisions;
@@ -294,6 +295,7 @@ public:
 	void SortCollisionList( void );
 	void ForceMassCenter( const Vector &centerOfMass );
 	void AllowConcave( void ) { m_allowConcave = true; }
+	void AllowConcavePerJoint( void ) { m_allowConcavePerJoint = true; }
 	void Simplify();
 	void DefaultDamping( float damping );
 	void DefaultRotdamping( float rotdamping );
@@ -351,6 +353,7 @@ CJointedModel::CJointedModel( void )
 	m_defaultInertia = 1.0;
 	m_defaultDrag = -1;
 	m_allowConcave = false;
+	m_allowConcavePerJoint = false;
 	m_maxConvexPieces = 20;
 	m_isMassCenterForced = false;
 	m_noSelfCollisions = false;
@@ -975,7 +978,7 @@ int CopyVertsByBone( Vector **verts, Vector *worldVerts, const CJointedModel &jo
 //			boneIndex - 
 // Output : int
 //-----------------------------------------------------------------------------
-int CopyFaceVertsByBone( Vector **verts, Vector *worldVerts, const CJointedModel &joints, int boneIndex )
+int CopyFaceVertsByBone( Vector **verts, Vector *worldVerts, const CJointedModel &joints, int boneIndex, const int *pieceIDs = NULL, int piece = 0 )
 {
 	int vertCount = 0;
 	s_source_t *pmodel = joints.m_pModel;
@@ -994,6 +997,8 @@ int CopyFaceVertsByBone( Vector **verts, Vector *worldVerts, const CJointedModel
 			s_face_t *face = pmodel->face + pmesh->faceoffset + j;
 			s_face_t globalFace;
 			GlobalFace( &globalFace, pmesh, face );
+			if ( pieceIDs && pieceIDs[globalFace.a] != piece )
+				continue;
 			if ( FaceHasVertOnBone( joints, pmodel, &globalFace, boneIndex ) )
 			{
 				if ( !vertChecked[globalFace.a] )
@@ -1042,7 +1047,8 @@ void BuildVertWeldTable( int *weldTable, s_source_t *pmodel )
 				 DotProduct( pmodel->vertex[j].normal, pmodel->vertex[i].normal ) > normal_blend )
 			{
 				found = true;
-				weldTable[i] = j;
+				// vertex j can be welded to another one itself
+				weldTable[i] = weldTable[j];
 				break;
 			}
 		}
@@ -1308,6 +1314,8 @@ void CreateCollide( CPhysCollisionModel *pBase, CPhysConvex **pElements, int ele
 }
 
 
+bool IsApproximatelyPlanar( Vector **verts, int vertCount, float epsilon );
+
 //-----------------------------------------------------------------------------
 // Purpose: Build a jointed collision model with constraints
 // Input  : &joints - 
@@ -1323,6 +1331,23 @@ int ProcessJointedModel( CJointedModel &joints )
 	{
 		printf("Processing jointed collision model\n" );
 	}
+
+	// with $concaveperjoint, every connected piece of a bone gets its own convex
+	std::vector<int> pieceIDs, pieces;
+	if ( joints.m_allowConcavePerJoint && joints.m_pModel->numvertices > 0 )
+	{
+		std::vector<int> vertMap( joints.m_pModel->numvertices );
+		pieceIDs.resize( joints.m_pModel->numvertices );
+		BuildVertWeldTable( vertMap.data(), joints.m_pModel );
+		MarkConnectedMeshes( pieceIDs.data(), joints.m_pModel, vertMap.data() );
+		for ( int i = 0; i < joints.m_pModel->numvertices; i++ )
+		{
+			pieceIDs[i] = pieceIDs[vertMap[i]];
+		}
+		pieces = pieceIDs;
+		std::sort( pieces.begin(), pieces.end() );
+		pieces.erase( std::unique( pieces.begin(), pieces.end() ), pieces.end() );
+	}
 	// loop through each bone and form a convex element
 	for ( int boneIndex = 0; boneIndex < joints.m_pModel->numbones; boneIndex++ )
 	{
@@ -1331,22 +1356,54 @@ int ProcessJointedModel( CJointedModel &joints )
 
 		CPhysCollisionModel *pPhys = InitCollisionModel( joints, joints.m_pModel->localBone[boneIndex].name );
 		ConvertToBoneSpace( joints.m_pModel, boneIndex, boneVerts );
+
+		std::vector<CPhysConvex *> elements;
+		for ( int piece : pieces )
+		{
+			vertCount = CopyFaceVertsByBone( verts, boneVerts, joints, boneIndex, pieceIDs.data(), piece );
+			if ( vertCount && !IsApproximatelyPlanar( verts, vertCount, 0.05 ) )
+			{
+				if ( CPhysConvex *pConvex = ConvexFromVertsStable( verts, vertCount ) )
+				{
+					elements.push_back( pConvex );
+				}
+			}
+		}
+		if ( (int)elements.size() > joints.m_maxConvexPieces )
+		{
+			MdlWarning( "COSTLY COLLISION MODEL!!!! (%d parts on bone %s)\nUsing a single hull for this bone!!!!\n", (int)elements.size(), joints.m_pModel->localBone[boneIndex].name );
+			for ( CPhysConvex *pConvex : elements )
+			{
+				physcollision->ConvexFree( pConvex );
+			}
+			elements.clear();
+		}
+
 		vertCount = CopyFaceVertsByBone( verts, boneVerts, joints, boneIndex );
 		//vertCount = CopyVertsByBone( verts, boneVerts, joints, boneIndex );
 //		printf("Bone %s has %d verts\n", joints.m_pModel->localBone[boneIndex].name, vertCount );
 		// if verts were attached to this bone, build a convex element from those verts
 		if ( vertCount )
 		{
-			CPhysConvex *pConvex = ConvexFromVertsStable( verts, vertCount );
+			if ( elements.empty() )
+			{
+				if ( CPhysConvex *pConvex = ConvexFromVertsStable( verts, vertCount ) )
+				{
+					elements.push_back( pConvex );
+				}
+			}
 			
 			// If this was a valid volume, add it to the list
-			if ( pConvex )
+			if ( !elements.empty() )
 			{
 				// Attach this convex data to this particular bone
 				int globalBoneIndex = joints.m_pModel->boneLocalToGlobal[boneIndex];
-				physcollision->SetConvexGameData( pConvex, globalBoneIndex + 1 );
+				for ( CPhysConvex *pConvex : elements )
+				{
+					physcollision->SetConvexGameData( pConvex, globalBoneIndex + 1 );
+				}
 
-				// THIS DESTROYS pConvex!!
+				// THIS DESTROYS the elements!!
 				boundingvolume_t boundingVolume;
 				memset( &boundingVolume, 0, sizeof(boundingVolume) );
 				ClearBounds( boundingVolume.mins, boundingVolume.maxs );
@@ -1355,8 +1412,7 @@ int ProcessJointedModel( CJointedModel &joints )
 					AddPointToBounds( *verts[i], boundingVolume.mins, boundingVolume.maxs );
 				}
 
-				CreateCollide( pPhys, &pConvex, 1, boundingVolume );
-				pConvex = NULL;
+				CreateCollide( pPhys, elements.data(), (int)elements.size(), boundingVolume );
 
 				pPhys->m_mass = 1.0;
 				pPhys->m_name = joints.m_pModel->localBone[boneIndex].name;
@@ -1572,6 +1628,8 @@ int ProcessSingleBody( CJointedModel &joints )
 	}
 
 
+	int flatParts = 0;
+
 	// loop through each bone and form a convex element
 	for ( i = 0; i < pmodel->numvertices && !forceSingleHull; i++ )
 	{
@@ -1595,37 +1653,12 @@ int ProcessSingleBody( CJointedModel &joints )
 
 		if ( vertCount > 2 )
 		{
-			// HACKHACK: A heuristic to detect models without smoothing groups set
-			// UNDONE: Do a BSP to decompose arbitrary models to convex?
-			if ( IsApproximatelyPlanar( verts, vertCount, 0.5 ) )
+			// Without smoothing groups every face is its own flat part. Those can't collide with anything.
+			// Do not be stricter than that: models that ship with games have parts that are 0.2 units thick.
+			if ( IsApproximatelyPlanar( verts, vertCount, 0.05 ) )
 			{
-				MdlWarning("Bad collision model, check your smoothing groups!!!\n" );
-				if (!g_quiet)
-				{
-					printf("\07" );
-				}
-				MdlWarning("Truncating model!!!!\n" );
-				MdlWarning( "%s has bad smoothing groups\n", pmodel->filename );
-				elements.Purge();
-				if ( !boundingVolume.pHull )
-				{
-					for ( int k = 0; k < pmodel->numvertices; k++ )
-					{
-						verts[k] = &worldVerts[k];
-					}
-					boundingVolume.pHull = ConvexFromVertsStable( verts, pmodel->numvertices );
-					if ( boundingVolume.pHull )
-					{
-						physcollision->SetConvexGameData( boundingVolume.pHull, 0 );
-					}
-				}
-
-				if ( boundingVolume.pHull )
-				{
-					elements.AddToTail( boundingVolume.pHull );
-					boundingVolume.pHull = NULL;
-				}
-				break;
+				flatParts++;
+				continue;
 			}
 
 			CPhysConvex *pConvex = ConvexFromVertsStable( verts, vertCount );
@@ -1640,6 +1673,25 @@ int ProcessSingleBody( CJointedModel &joints )
 			}
 		}
 
+	}
+
+	if ( flatParts )
+	{
+		MdlWarning( "%s has %d flat part(s), check your smoothing groups!!!\n", pmodel->filename, flatParts );
+		if ( !elements.Size() )
+		{
+			MdlWarning( "Using a single hull for the whole model!!!!\n" );
+			for ( int k = 0; k < pmodel->numvertices; k++ )
+			{
+				verts[k] = &worldVerts[k];
+			}
+			CPhysConvex *pHull = ConvexFromVertsStable( verts, pmodel->numvertices );
+			if ( pHull )
+			{
+				physcollision->SetConvexGameData( pHull, 0 );
+				elements.AddToTail( pHull );
+			}
+		}
 	}
 
 	// build the collision model of the union of the convex parts
@@ -1960,6 +2012,10 @@ void ParseCollisionCommands( CJointedModel &joints )
 		else if ( !stricmp( command, "$concave" ) )
 		{
 			joints.AllowConcave();
+		}
+		else if ( !stricmp( command, "$concaveperjoint" ) )
+		{
+			joints.AllowConcavePerJoint();
 		}
 		else if ( !stricmp( command, "$maxconvexpieces" ) )
 		{

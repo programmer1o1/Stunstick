@@ -166,16 +166,8 @@ internal static class MdlAnimationSmdWriter
 							}
 						}
 
-					var targetBoneIndex = 0;
-					for (var i = 0; i < Math.Min(sectionContext.BoneFlags.Length, boneCount); i++)
-					{
-						if (sectionContext.BoneFlags[i] != 0)
-						{
-							targetBoneIndex = i;
-							break;
-						}
-					}
-
+					// A root bone without data keeps its base pose.
+					const int targetBoneIndex = 0;
 					var targetBone = bonesByIndex[targetBoneIndex] ?? model.Bones[0];
 					var boneFlag = sectionContext.BoneFlags[targetBoneIndex];
 					var constants = sectionContext.Constants[targetBoneIndex];
@@ -300,19 +292,8 @@ internal static class MdlAnimationSmdWriter
 				sectionFrameCount: sectionFrameCount,
 				lastSectionIsBeingRead: lastSectionIsBeingRead);
 
-			// Match Crowbar: pick the first (lowest index) bone that has animation data.
-			var boneIndex = 0;
-			for (var i = 0; i < Math.Min(model.Bones.Count, animationsByBone.Length); i++)
-			{
-				if (animationsByBone[i] is not null)
-				{
-					boneIndex = i;
-					break;
-				}
-			}
-
-			var bone = model.Bones[boneIndex];
-			var anim = (uint)boneIndex < (uint)animationsByBone.Length ? animationsByBone[boneIndex] : null;
+			var bone = model.Bones[0];
+			var anim = animationsByBone.Length > 0 ? animationsByBone[0] : null;
 
 			position = CalcBonePosition(localFrameIndex, bone, anim);
 			rotation = CalcBoneRotation(localFrameIndex, bone, anim);
@@ -1599,6 +1580,13 @@ internal static class MdlAnimationSmdWriter
 		}
 
 		return blocks;
+	}
+
+	internal static string? FindAniPath(string mdlPath, MdlHeader header)
+	{
+		using var stream = new FileStream(mdlPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+		using var reader = new BinaryReader(stream);
+		return TryResolveAniPath(mdlPath, Path.GetDirectoryName(mdlPath) ?? ".", Path.GetFileNameWithoutExtension(mdlPath), stream, reader, header);
 	}
 
 	private static string? TryResolveAniPath(

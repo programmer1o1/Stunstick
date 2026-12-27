@@ -37,6 +37,13 @@ public:
 
 	void RecomputeUnionAABB();
 	void RecomputeMassCenter();
+
+	// The rotation inertia that belongs in the .phy file, in Source axes.
+	Vector ComputeRotationInertia() const;
+
+	// For each axis, how much of the AABB's side the model covers when it is
+	// seen along that axis. The engine uses these for air resistance.
+	Vector ComputeOrthographicAreas() const;
 };
 
 } // namespace mdlforge_vphysics

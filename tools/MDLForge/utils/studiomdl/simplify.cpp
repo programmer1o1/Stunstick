@@ -4503,6 +4503,12 @@ void RemapBones( )
 	}
 	*/
 
+	// This has to come first, RebuildLocalPose has no room for more bones.
+	if (g_numbones >= MAXSTUDIOBONES)
+	{
+		MdlError( "Too many bones used in model, used %d, max %d\n", g_numbones, MAXSTUDIOBONES );
+	}
+
 	RebuildLocalPose( );
 
 	TagProceduralBones( );
@@ -4510,11 +4516,6 @@ void RemapBones( )
 	if (iError && !(ignore_warnings))
 	{
 		MdlError( "Exiting due to errors\n" );
-	}
-
-	if (g_numbones >= MAXSTUDIOBONES)
-	{
-		MdlError( "Too many bones used in model, used %d, max %d\n", g_numbones, MAXSTUDIOBONES );
 	}
 
 	MapSourcesToGlobalBonetable( );

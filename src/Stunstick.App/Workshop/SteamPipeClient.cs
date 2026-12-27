@@ -4,8 +4,11 @@ using System.Text.Json;
 
 namespace Stunstick.App.Workshop;
 
-internal static class SteamPipeClient
+/// <summary>Runs the Steam helper, which is this same program started with <see cref="HelperArgument"/>.</summary>
+public static class SteamPipeClient
 {
+	public const string HelperArgument = "--steampipe-helper";
+
 	public sealed record SteamPipeDownloadResult(
 		uint AppId,
 		ulong PublishedFileId,
@@ -365,7 +368,8 @@ internal static class SteamPipeClient
 			FileName = fileName,
 			UseShellExecute = false,
 			RedirectStandardOutput = true,
-			RedirectStandardError = true
+			RedirectStandardError = true,
+			CreateNoWindow = true
 		};
 
 		foreach (var arg in args)
@@ -495,11 +499,17 @@ internal static class SteamPipeClient
 
 	private static (string FileName, IReadOnlyList<string> Args) ResolveSteamPipeCommand(string? overridePath, IReadOnlyList<string> steamPipeArgs)
 	{
-		var candidate = ResolveSteamPipePath(overridePath) ?? ResolveSteamPipePath(AppContext.BaseDirectory);
-		if (candidate is null)
+		if (string.IsNullOrWhiteSpace(overridePath))
 		{
-			throw new FileNotFoundException("SteamPipe helper not found. Build Stunstick.SteamPipe and place it next to the Desktop/CLI executable (or pass an explicit path).");
+			// "dotnet Stunstick.dll" runs in the dotnet process, which needs the path of the program again.
+			var processPath = Environment.ProcessPath ?? throw new InvalidOperationException("Could not find the running program.");
+			var isDotnetHost = string.Equals(Path.GetFileNameWithoutExtension(processPath), "dotnet", StringComparison.OrdinalIgnoreCase);
+			string[] program = isDotnetHost ? [Environment.GetCommandLineArgs()[0]] : [];
+			return (processPath, [.. program, HelperArgument, .. steamPipeArgs]);
 		}
+
+		var candidate = ResolveSteamPipePath(overridePath)
+			?? throw new FileNotFoundException("SteamPipe helper not found.", overridePath);
 
 		if (candidate.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
 		{

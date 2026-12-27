@@ -2,7 +2,7 @@
 
 Stunstick is a cross-platform fork of Crowbar for working with GoldSource and Source game assets. It provides an Avalonia desktop app and a scriptable CLI for Windows, macOS, and Linux.
 
-**Experimental.** Releases are prereleases. Model and toolchain support varies by game and format.
+**Experimental.** Model and toolchain support varies by game and format. Most testing happens on macOS.
 
 ![Stunstick on macOS showing a Source wood pallet in the built-in model viewer](docs/images/stunstick-view.jpg)
 
@@ -19,15 +19,17 @@ Stunstick is a cross-platform fork of Crowbar for working with GoldSource and So
 
 ## Get started
 
-1. Download the ZIP for your platform from [GitHub Releases](https://github.com/programmer1o1/Stunstick/releases) and install the .NET 8 runtime.
-2. Extract the entire ZIP. Run **Stunstick** from the `desktop` folder or use `stunstick` from the `cli` folder.
-3. To rebuild a model, open it in **Decompile** and choose an output folder. Select **Use output QC in Compile** after decompilation. Set your game directory and StudioMDL in **Games** or **Compile**, then compile the QC.
+1. Download the ZIP for your platform from [GitHub Releases](https://github.com/programmer1o1/Stunstick/releases) and extract all of it. You do not need to install anything else.
+2. On macOS, open **Stunstick**. On Windows and Linux, run **Stunstick** from the `desktop` folder. The command line version is `stunstick` in the `cli` folder.
+3. The first time, your system may warn you that it does not know the app. **Start here.txt** in the ZIP explains what to do.
+
+To rebuild a model, open it in **Decompile** and choose an output folder. Select **Use output QC in Compile** after decompilation. Set your game directory and StudioMDL in **Games** or **Compile**, then compile the QC.
 
 Keep any companion files next to the input MDL. A Source model may use `.vvd`, `.vtx`, `.phy`, or `.ani` companions.
 
 ## Build from source
 
-With the .NET 8 SDK installed, run these commands from the repository root.
+With the .NET 10 SDK or a newer one installed, run these commands from the repository root.
 
 ```sh
 dotnet build Stunstick.CrossPlatform.sln
@@ -42,5 +44,6 @@ dotnet run --project src/Stunstick.Cli -- --help
 - [FAQ and bug reports](FAQ.md)
 - [Crowbar parity and verification coverage](parity.md)
 - [Build the bundled StudioMDL](tools/studiomdl/README.md)
+- [Changelog](CHANGELOG.md)
 
-Stunstick builds on [Crowbar](https://steamcommunity.com/groups/CrowbarTool). The repository also contains the original Windows application in `Crowbar.sln`. See the [license](LICENSE.txt).
+Stunstick builds on [Crowbar](https://steamcommunity.com/groups/CrowbarTool). The repository also contains the original Windows application in `Crowbar.sln`. See the [license](LICENSE.txt) and the [third-party notices](THIRD-PARTY-NOTICES.md).

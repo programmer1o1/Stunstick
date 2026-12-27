@@ -1,11 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>Stunstick.SteamPipe</AssemblyName>
     <Product>Stunstick</Product>
     <Nullable>disable</Nullable>
+    <!-- Inside a single-file program, this project uses the settings of that program. -->
+    <GenerateRuntimeConfigurationFiles Condition="'$(PublishSingleFile)' == 'true'">false</GenerateRuntimeConfigurationFiles>
     <NoWarn>$(NoWarn);CS8600;CS8601;CS8603;CS8604;CS8605;CS8618;CS8625;CS8765;CS8632</NoWarn>
     <SteamPipeWindows Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win-')) Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows')))">true</SteamPipeWindows>
     <SteamPipeMac Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx-')) Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('OSX')))">true</SteamPipeMac>
@@ -24,15 +26,15 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(SteamPipeWindows)' == 'true'">
-    <None Include="..\\ThirdParty\\Steamworks.NET\\com.rlabrecque.steamworks.net\\Plugins\\steam_api64.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\\ThirdParty\\Steamworks.NET\\com.rlabrecque.steamworks.net\\Plugins\\steam_api64.dll" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(SteamPipeWindows)' != 'true' And '$(SteamPipeMac)' != 'true'">
-    <None Include="..\\ThirdParty\\Steamworks.NET\\com.rlabrecque.steamworks.net\\Plugins\\libsteam_api.so" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\\ThirdParty\\Steamworks.NET\\com.rlabrecque.steamworks.net\\Plugins\\libsteam_api.so" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(SteamPipeMac)' == 'true'">
     <None Include="..\\ThirdParty\\Steamworks.NET\\com.rlabrecque.steamworks.net\\Plugins\\steam_api.bundle\\Contents\\MacOS\\libsteam_api.dylib"
-          Link="libsteam_api.dylib" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+          Link="libsteam_api.dylib" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
 </Project>

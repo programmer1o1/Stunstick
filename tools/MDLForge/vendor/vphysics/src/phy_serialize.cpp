@@ -120,6 +120,9 @@ struct NodeMeta
 	size_t  rightNodeOffset;
 	// For terminal nodes: filled in after leaf block layout.
 	size_t  ledgeOffset;
+	// What the node covers, in Source-space inches.
+	Vector  mins;
+	Vector  maxs;
 };
 
 // Recursive: lay out subtree for leaves[startLeaf..] (left-spine = first leaf
@@ -152,52 +155,54 @@ size_t PlanSubtree( size_t firstLeaf, size_t leafCount, std::vector<NodeMeta> &n
 	return rootIdx;
 }
 
-// Fill the bounding sphere + half-extent fields of a leaf node from its
-// convex's AABB. AABB is stored in Source-space inches; convert to IVP
-// meters (with axis remap) for the file.
-void SetNodeBoundsFromConvex( IVPCompactLedgeNode &node, const CPhysConvex_Impl &cv )
+// Fractions are stored in 250 steps and rounded up, so that a stored size is
+// never smaller than the real one. All .phy files that ship with games do this.
+uint8_t PackFraction( float value, float whole )
 {
-	const float srcCx = 0.5f * ( cv.aabbMin.x + cv.aabbMax.x ) * kInchesToMeters;
-	const float srcCy = 0.5f * ( cv.aabbMin.y + cv.aabbMax.y ) * kInchesToMeters;
-	const float srcCz = 0.5f * ( cv.aabbMin.z + cv.aabbMax.z ) * kInchesToMeters;
-	const float srcHx = 0.5f * ( cv.aabbMax.x - cv.aabbMin.x ) * kInchesToMeters;
-	const float srcHy = 0.5f * ( cv.aabbMax.y - cv.aabbMin.y ) * kInchesToMeters;
-	const float srcHz = 0.5f * ( cv.aabbMax.z - cv.aabbMin.z ) * kInchesToMeters;
-	SourceToIVP( srcCx, srcCy, srcCz, node.center[0], node.center[1], node.center[2] );
-	// Half-extents remap too (absolute values since they're unsigned).
-	float hx, hy, hz;
-	SourceToIVP( srcHx, srcHy, srcHz, hx, hy, hz );
-	hx = std::fabs( hx ); hy = std::fabs( hy ); hz = std::fabs( hz );
-	node.radius    = std::sqrt( hx * hx + hy * hy + hz * hz );
-	const float scale = 255.0f / std::max( node.radius, 1e-4f );
-	auto clampByte = []( float v ) -> uint8_t {
-		v = std::max( 0.0f, std::min( 255.0f, v ) );
-		return static_cast<uint8_t>( v );
-	};
-	node.boxHalfExtents[0] = clampByte( hx * scale );
-	node.boxHalfExtents[1] = clampByte( hy * scale );
-	node.boxHalfExtents[2] = clampByte( hz * scale );
+	const float steps = 250.0f * value / std::max( whole, 1e-6f );
+	return static_cast<uint8_t>( std::max( 0.0f, std::min( 250.0f, std::floor( steps ) + 1.0f ) ) );
+}
+
+// Fill the bounding sphere + half-extent fields of a node from an AABB. It is
+// stored in Source-space inches; convert to IVP meters (with axis remap) for
+// the file.
+void SetNodeBounds( IVPCompactLedgeNode &node, const Vector &mins, const Vector &maxs )
+{
+	const Vector center = 0.5f * ( mins + maxs ) * kInchesToMeters;
+	const Vector half   = 0.5f * ( maxs - mins ) * kInchesToMeters;
+	SourceToIVP( center.x, center.y, center.z, node.center[0], node.center[1], node.center[2] );
+	node.radius = std::sqrt( half.x * half.x + half.y * half.y + half.z * half.z );
+	node.boxHalfExtents[0] = PackFraction( half.x, node.radius );
+	node.boxHalfExtents[1] = PackFraction( half.z, node.radius );  // Source Z → IVP Y
+	node.boxHalfExtents[2] = PackFraction( half.y, node.radius );  // Source Y → IVP Z
 	node.pad = 0;
 }
 
-// Aggregate bounding sphere for an internal node covering both children.
-void SetInternalNodeBounds( IVPCompactLedgeNode &node, const IVPCompactLedgeNode &left, const IVPCompactLedgeNode &right )
+// How far a point of the surface can be from the foot of the perpendicular
+// that goes from the mass center to its face. It is 0 for a perfect sphere.
+// The engine uses it to predict contacts of objects that rotate: when it is
+// too small, they are noticed too late and objects bounce and do not settle.
+float ComputeSurfaceDeviation( const CPhysCollide_Impl *c )
 {
-	node.center[0] = 0.5f * ( left.center[0] + right.center[0] );
-	node.center[1] = 0.5f * ( left.center[1] + right.center[1] );
-	node.center[2] = 0.5f * ( left.center[2] + right.center[2] );
-	auto dist = []( const float a[3], const float b[3] ) {
-		const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
-		return std::sqrt( dx * dx + dy * dy + dz * dz );
-	};
-	const float r = std::max(
-		dist( node.center, left.center )  + left.radius,
-		dist( node.center, right.center ) + right.radius );
-	node.radius = r;
-	node.boxHalfExtents[0] = 255;
-	node.boxHalfExtents[1] = 255;
-	node.boxHalfExtents[2] = 255;
-	node.pad = 0;
+	float largest = 0.0f;
+	for ( const CPhysConvex_Impl *cv : c->convexes )
+	{
+		for ( size_t i = 0; i + 2 < cv->triangles.size(); i += 3 )
+		{
+			const Vector corners[3] = {
+				cv->points[ cv->triangles[ i + 0 ] ] - c->massCenter,
+				cv->points[ cv->triangles[ i + 1 ] ] - c->massCenter,
+				cv->points[ cv->triangles[ i + 2 ] ] - c->massCenter };
+			Vector normal = CrossProduct( corners[1] - corners[0], corners[2] - corners[0] );
+			const float length = std::sqrt( DotProduct( normal, normal ) );
+			if ( length <= 1e-6f )
+				continue;
+			const float height = DotProduct( normal, corners[0] ) / length;
+			for ( const Vector &corner : corners )
+				largest = std::max( largest, DotProduct( corner, corner ) - height * height );
+		}
+	}
+	return std::sqrt( largest );
 }
 
 } // namespace
@@ -274,36 +279,19 @@ int32_t SerializeCollide( uint8_t *dst, const CPhysCollide_Impl *c )
 		c->massCenter.y * kInchesToMeters,
 		c->massCenter.z * kInchesToMeters,
 		surface->massCenter[0], surface->massCenter[1], surface->massCenter[2] );
-	// Principal moments of inertia per unit mass. Each convex's own
-	// inertia diagonal is computed via tetrahedral integration in
-	// CPhysConvex_Impl; aggregate across convexes weighted by volume,
-	// then convert from inch² to meter² and apply the Source→IVP axis
-	// swap (diagonal entries for Y and Z swap under the (x,-z,y)
-	// rotation; X stays put).
+	// The rotation inertia is about the mass center and per unit mass. Stored
+	// in inch² for Source axes, so convert to meter² and swap Y and Z for the
+	// (x,-z,y) rotation. X stays put.
 	//
 	// Without real values here — e.g., with isotropic unit inertia —
 	// Source's constraint solver misbehaves: ragdolls sink through the
 	// floor, respond to forces as if they have orders-of-magnitude too
 	// much angular resistance, and fall noticeably slowly.
-	float accIxx = 0.0f, accIyy = 0.0f, accIzz = 0.0f;
-	float totalV = 0.0f;
-	for ( const auto *cv : c->convexes )
-	{
-		accIxx += cv->inertiaDiag.x * cv->volume;
-		accIyy += cv->inertiaDiag.y * cv->volume;
-		accIzz += cv->inertiaDiag.z * cv->volume;
-		totalV += cv->volume;
-	}
-	if ( totalV > 1e-6f )
-	{
-		accIxx /= totalV;
-		accIyy /= totalV;
-		accIzz /= totalV;
-	}
+	const Vector inertia = c->ComputeRotationInertia();
 	const float inchSqToMeterSq = kInchesToMeters * kInchesToMeters;
-	surface->rotationInertia[0] = accIxx * inchSqToMeterSq;
-	surface->rotationInertia[1] = accIzz * inchSqToMeterSq;  // Source Z → IVP Y
-	surface->rotationInertia[2] = accIyy * inchSqToMeterSq;  // Source Y → IVP Z
+	surface->rotationInertia[0] = inertia.x * inchSqToMeterSq;
+	surface->rotationInertia[1] = inertia.z * inchSqToMeterSq;  // Source Z → IVP Y
+	surface->rotationInertia[2] = inertia.y * inchSqToMeterSq;  // Source Y → IVP Z
 	// Upper limit radius = max distance (in meters) from mass center to
 	// any hull vertex.
 	float r2maxInches = 0.0f;
@@ -318,7 +306,8 @@ int32_t SerializeCollide( uint8_t *dst, const CPhysCollide_Impl *c )
 		}
 	}
 	surface->upperLimitRadius       = std::sqrt( r2maxInches ) * kInchesToMeters;
-	surface->maxDeviationAndByteSize = PackMaxDevAndByteSize( 0, static_cast<uint32_t>( ivpSurfaceBytes ) );
+	const uint8_t deviation = PackFraction( ComputeSurfaceDeviation( c ), std::sqrt( r2maxInches ) );
+	surface->maxDeviationAndByteSize = PackMaxDevAndByteSize( deviation, static_cast<uint32_t>( ivpSurfaceBytes ) );
 	surface->offsetLedgetreeRoot    = static_cast<int32_t>( ledgetreeBase );  // root is the first node
 	surface->unused[0] = 0;
 	surface->unused[1] = 0;
@@ -336,7 +325,7 @@ int32_t SerializeCollide( uint8_t *dst, const CPhysCollide_Impl *c )
 			const CPhysConvex_Impl &cv = *c->convexes[ m.leafIndex ];
 			node->offsetRightNode    = 0;
 			node->offsetCompactLedge = static_cast<int32_t>( ledgeOffsetPerLeaf[ m.leafIndex ] - ( ledgetreeBase + i * kNodeSize ) );
-			SetNodeBoundsFromConvex( *node, cv );
+			SetNodeBounds( *node, cv.aabbMin, cv.aabbMax );
 		}
 		else
 		{
@@ -347,18 +336,25 @@ int32_t SerializeCollide( uint8_t *dst, const CPhysCollide_Impl *c )
 			// with IVP's convention; bounds filled in pass 2 below.
 		}
 	}
-	// --- Pass 2: compute internal-node bounding spheres now that all leaf
-	// nodes have populated bounds.
+	// --- Pass 2: an internal node covers all leaves below it.
 	for ( size_t i = nodes.size(); i-- > 0; )
 	{
 		NodeMeta &m = nodes[i];
 		if ( m.terminal )
+		{
+			m.mins = c->convexes[ m.leafIndex ]->aabbMin;
+			m.maxs = c->convexes[ m.leafIndex ]->aabbMax;
 			continue;
+		}
+		const NodeMeta &left  = nodes[ ( m.leftNodeOffset - ledgetreeBase ) / kNodeSize ];
+		const NodeMeta &right = nodes[ ( m.rightNodeOffset - ledgetreeBase ) / kNodeSize ];
+		for ( int axis = 0; axis < 3; ++axis )
+		{
+			m.mins[axis] = std::min( left.mins[axis], right.mins[axis] );
+			m.maxs[axis] = std::max( left.maxs[axis], right.maxs[axis] );
+		}
 		uint8_t *nodeBase = surfBase + ledgetreeBase + i * kNodeSize;
-		auto *node  = reinterpret_cast<IVPCompactLedgeNode *>( nodeBase );
-		auto *left  = reinterpret_cast<IVPCompactLedgeNode *>( surfBase + m.leftNodeOffset );
-		auto *right = reinterpret_cast<IVPCompactLedgeNode *>( surfBase + m.rightNodeOffset );
-		SetInternalNodeBounds( *node, *left, *right );
+		SetNodeBounds( *reinterpret_cast<IVPCompactLedgeNode *>( nodeBase ), m.mins, m.maxs );
 	}
 
 	// --- Write each convex leaf's data: ledge + triangles + points.

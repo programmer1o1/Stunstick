@@ -1,0 +1,12 @@
+Stunstick for Windows
+
+You do not need to install anything else.
+
+1. Extract the whole ZIP. Do not run Stunstick from inside it.
+2. Open the "desktop" folder and run Stunstick.exe.
+3. If Windows says "Windows protected your PC", click "More info", then "Run anyway".
+   Windows shows this for programs that are not signed and that few people have downloaded yet.
+
+The command line version is stunstick.exe in the "cli" folder.
+
+Help, licenses and source code: https://github.com/programmer1o1/Stunstick

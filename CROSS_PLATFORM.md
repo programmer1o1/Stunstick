@@ -1,12 +1,12 @@
 # Platform and toolchain guide
 
-Use the .NET 8 runtime to run a release or the .NET 8 SDK to build Stunstick. The [release ZIPs](https://github.com/programmer1o1/Stunstick/releases) are framework-dependent.
+The [release ZIPs](https://github.com/programmer1o1/Stunstick/releases) contain everything Stunstick needs to run. To build it yourself, use the .NET 10 SDK or a newer one.
 
 | Platform | Toolchain setup |
 | --- | --- |
 | Windows x64 | Use your game’s `studiomdl.exe` and `hlmv.exe` where available. |
 | macOS Intel or Apple Silicon | The release includes bundled StudioMDL and `libvphysics.dylib` for supported Source collision builds. On Apple Silicon, StudioMDL requires Rosetta. |
-| Linux x64 | Use a compatible native toolchain or configure Wine or Proton for Windows game tools. To use bundled StudioMDL from source, build it locally. |
+| Linux x64 | Use a compatible native toolchain or configure Wine or Proton for Windows game tools. To use the bundled StudioMDL, [build it from source](tools/studiomdl/README.md). |
 
 ## Configure a game
 
@@ -35,7 +35,7 @@ stunstick pack --in addon --out example.gma
 stunstick unpack --in example.gma --out checked --verify
 ```
 
-For split VPKs, keep the numbered archives beside the directory VPK. GMA packing uses `addon.json` as metadata and can generate it when needed. The archive stores that metadata in its header.
+For split VPKs, keep the numbered archives beside the directory VPK. GMA packing uses `addon.json` as metadata and can generate it when needed. Set the addon type in the Pack tab or with `--gma-type`; the default is `ServerContent`. The archive stores that metadata in its header.
 
 ### Decompile output
 

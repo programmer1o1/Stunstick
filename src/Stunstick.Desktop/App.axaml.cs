@@ -19,6 +19,13 @@ public sealed partial class App : Application
 			var window = new MainWindow();
 			desktop.MainWindow = window;
 
+			// Keep the window and its log open, so the user can save their work and report the problem.
+			Dispatcher.UIThread.UnhandledException += (_, e) =>
+			{
+				window.ReportUnexpectedError(e.Exception);
+				e.Handled = true;
+			};
+
 			SingleInstanceIpc.SetHandler(args =>
 			{
 				Dispatcher.UIThread.Post(() => window.HandleActivationArgsFromIpc(args));

@@ -52,7 +52,7 @@ public static class MdlPreviewLoader
 
 		if (id != IdstId)
 		{
-			throw new NotSupportedException("Unsupported MDL (expected IDST signature).");
+			throw new NotSupportedException(MdlConstants.DescribeUnsupportedSignature(id));
 		}
 
 		if (version == 10)
@@ -175,11 +175,7 @@ public static class MdlPreviewLoader
 
 		var bones = model.Bones;
 
-		var singleSolid = phy.Header.SolidCount == 1;
-		var needsWorldToPose = singleSolid && model.Header.Version is < 44 or > 47;
-		var worldToPose = needsWorldToPose
-			? BuildWorldToPoseForPhysics(model, cancellationToken)
-			: Matrix4x4.Identity;
+		var toReference = MdlDecompiler.GetPhysicsTransform(model, phy, cancellationToken);
 
 		for (var solidIndex = 0; solidIndex < phy.Solids.Count; solidIndex++)
 		{
@@ -200,7 +196,7 @@ public static class MdlPreviewLoader
 					continue;
 				}
 
-				var boneIndex = GetPhysicsBoneIndex(bones, mesh.BoneIndex);
+				var boneIndex = MdlDecompiler.GetPhysicsBoneIndex(bones, mesh.BoneIndex);
 				var bone = (uint)boneIndex < (uint)bones.Count ? bones[boneIndex] : bones[0];
 
 				for (var faceIndex = 0; faceIndex < mesh.Faces.Count; faceIndex++)
@@ -217,9 +213,9 @@ public static class MdlPreviewLoader
 						continue;
 					}
 
-					var p0 = TransformPhyPosition(model, singleSolid, worldToPose, bone, vertices[i0]);
-					var p1 = TransformPhyPosition(model, singleSolid, worldToPose, bone, vertices[i1]);
-					var p2 = TransformPhyPosition(model, singleSolid, worldToPose, bone, vertices[i2]);
+					var p0 = toReference(bone, vertices[i0]);
+					var p1 = toReference(bone, vertices[i1]);
+					var p2 = toReference(bone, vertices[i2]);
 
 					var normal = Vector3.Cross(p1 - p0, p2 - p0);
 					if (normal.LengthSquared() > 0)
@@ -245,186 +241,6 @@ public static class MdlPreviewLoader
 		}
 
 		return new ModelGeometry(triangles, min, max);
-	}
-
-	private static int GetPhysicsBoneIndex(IReadOnlyList<MdlBone> bones, int boneIndexFromPhy)
-	{
-		if (bones.Count <= 1)
-		{
-			return 0;
-		}
-
-		// Match decompile: PHY stores a bone index that (after read adjustment) can be used directly when valid.
-		if (boneIndexFromPhy < 0)
-		{
-			return 0;
-		}
-
-		if ((uint)boneIndexFromPhy < (uint)bones.Count)
-		{
-			return boneIndexFromPhy;
-		}
-
-		return 0;
-	}
-
-	private static Vector3 TransformPhyPosition(MdlModel model, bool singleSolid, Matrix4x4 worldToPose, MdlBone bone, Vector3 metersIvp)
-	{
-		const float sourceUnitsPerMeter = 1f / 0.0254f;
-
-		// Match decompile's PHY vertex transforms so the preview aligns with physics.smd output.
-		if (model.Header.Version is >= 44 and <= 47)
-		{
-			if (singleSolid)
-			{
-				return new Vector3(
-					metersIvp.Z * sourceUnitsPerMeter,
-					-metersIvp.X * sourceUnitsPerMeter,
-					-metersIvp.Y * sourceUnitsPerMeter);
-			}
-
-			var toBoneSpace = new Vector3(
-				metersIvp.X * sourceUnitsPerMeter,
-				metersIvp.Z * sourceUnitsPerMeter,
-				-metersIvp.Y * sourceUnitsPerMeter);
-
-			return VectorITransform(toBoneSpace, bone.PoseToBone);
-		}
-
-		if (singleSolid)
-		{
-			if ((model.Header.Flags & MdlConstants.StudioHdrFlagsStaticProp) != 0)
-			{
-				var toWorldSpace = new Vector3(
-					metersIvp.Z * sourceUnitsPerMeter,
-					-metersIvp.X * sourceUnitsPerMeter,
-					-metersIvp.Y * sourceUnitsPerMeter);
-
-				var poseSpace = VectorTransform(toWorldSpace, worldToPose);
-
-				// Static prop quirk: swap to match the reference SMD coordinate adjustment.
-				poseSpace = new Vector3(poseSpace.X, poseSpace.Z, -poseSpace.Y);
-
-				return VectorITransform(poseSpace, bone.PoseToBone);
-			}
-
-			var toWorld = new Vector3(
-				metersIvp.X * sourceUnitsPerMeter,
-				-metersIvp.Y * sourceUnitsPerMeter,
-				-metersIvp.Z * sourceUnitsPerMeter);
-
-			var poseSpace2 = VectorTransform(toWorld, worldToPose);
-			return VectorITransform(poseSpace2, bone.PoseToBone);
-		}
-
-		var position = new Vector3(
-			metersIvp.X * sourceUnitsPerMeter,
-			metersIvp.Z * sourceUnitsPerMeter,
-			-metersIvp.Y * sourceUnitsPerMeter);
-
-		return VectorITransform(position, bone.PoseToBone);
-	}
-
-	private static Matrix4x4 BuildWorldToPoseForPhysics(MdlModel model, CancellationToken cancellationToken)
-	{
-		cancellationToken.ThrowIfCancellationRequested();
-
-		// Match decompile: prefer first animDesc frame 0, fall back to root bone base pose.
-		var rootPosition = model.Bones.Count > 0 ? model.Bones[0].Position : Vector3.Zero;
-		var rootRotation = model.Bones.Count > 0 ? model.Bones[0].RotationRadians : Vector3.Zero;
-
-		if (MdlAnimationSmdWriter.TryGetFirstAnimationDescFrame0RootTransform(model.SourcePath, model, out var animPosition, out var animRotation))
-		{
-			rootPosition = animPosition;
-			rootRotation = animRotation;
-		}
-
-		rootRotation = new Vector3(rootRotation.X, rootRotation.Y, rootRotation.Z - MathF.PI / 2f);
-		var poseToWorld = AngleMatrix(
-			pitchRadians: rootRotation.X,
-			yawRadians: rootRotation.Y,
-			rollRadians: rootRotation.Z,
-			translation: new Vector3(rootPosition.Y, -rootPosition.X, rootPosition.Z));
-
-		return Matrix3x4Invert(poseToWorld);
-	}
-
-	private static Matrix4x4 AngleMatrix(float pitchRadians, float yawRadians, float rollRadians, Vector3 translation)
-	{
-		var sy = MathF.Sin(yawRadians);
-		var cy = MathF.Cos(yawRadians);
-		var sp = MathF.Sin(pitchRadians);
-		var cp = MathF.Cos(pitchRadians);
-		var sr = MathF.Sin(rollRadians);
-		var cr = MathF.Cos(rollRadians);
-
-		// Source AngleMatrix stores basis vectors in columns.
-		var c0 = new Vector3(cp * cy, cp * sy, -sp);
-		var c1 = new Vector3(sr * sp * cy + cr * -sy, sr * sp * sy + cr * cy, sr * cp);
-		var c2 = new Vector3(cr * sp * cy + -sr * -sy, cr * sp * sy + -sr * cy, cr * cp);
-
-		// Store as row-major 3x4 (translation in M14/M24/M34).
-		return new Matrix4x4(
-			c0.X, c1.X, c2.X, translation.X,
-			c0.Y, c1.Y, c2.Y, translation.Y,
-			c0.Z, c1.Z, c2.Z, translation.Z,
-			0, 0, 0, 1);
-	}
-
-	private static Matrix4x4 Matrix3x4Invert(Matrix4x4 matrix)
-	{
-		// Invert orthonormal matrix3x4_t (Crowbar's approach).
-		var r00 = matrix.M11;
-		var r01 = matrix.M12;
-		var r02 = matrix.M13;
-		var r10 = matrix.M21;
-		var r11 = matrix.M22;
-		var r12 = matrix.M23;
-		var r20 = matrix.M31;
-		var r21 = matrix.M32;
-		var r22 = matrix.M33;
-
-		var t0 = matrix.M14;
-		var t1 = matrix.M24;
-		var t2 = matrix.M34;
-
-		// Transpose rotation.
-		var i00 = r00;
-		var i01 = r10;
-		var i02 = r20;
-		var i10 = r01;
-		var i11 = r11;
-		var i12 = r21;
-		var i20 = r02;
-		var i21 = r12;
-		var i22 = r22;
-
-		var itx = -(t0 * r00 + t1 * r01 + t2 * r02);
-		var ity = -(t0 * r10 + t1 * r11 + t2 * r12);
-		var itz = -(t0 * r20 + t1 * r21 + t2 * r22);
-
-		return new Matrix4x4(
-			i00, i01, i02, itx,
-			i10, i11, i12, ity,
-			i20, i21, i22, itz,
-			0, 0, 0, 1);
-	}
-
-	private static Vector3 VectorTransform(Vector3 input, Matrix4x4 matrix)
-	{
-		return new Vector3(
-			input.X * matrix.M11 + input.Y * matrix.M12 + input.Z * matrix.M13 + matrix.M14,
-			input.X * matrix.M21 + input.Y * matrix.M22 + input.Z * matrix.M23 + matrix.M24,
-			input.X * matrix.M31 + input.Y * matrix.M32 + input.Z * matrix.M33 + matrix.M34);
-	}
-
-	private static Vector3 VectorITransform(Vector3 input, Matrix4x4 matrix)
-	{
-		var temp = input - new Vector3(matrix.M14, matrix.M24, matrix.M34);
-		return new Vector3(
-			temp.X * matrix.M11 + temp.Y * matrix.M21 + temp.Z * matrix.M31,
-			temp.X * matrix.M12 + temp.Y * matrix.M22 + temp.Z * matrix.M32,
-			temp.X * matrix.M13 + temp.Y * matrix.M23 + temp.Z * matrix.M33);
 	}
 
 	private static (uint Id, int Version) ReadMdlSignature(string mdlPath)

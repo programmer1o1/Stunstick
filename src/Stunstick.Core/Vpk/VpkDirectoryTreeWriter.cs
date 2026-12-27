@@ -23,7 +23,7 @@ public static class VpkDirectoryTreeWriter
 			throw new ArgumentException("Stream must be writable.", nameof(outputStream));
 		}
 
-		textEncoding ??= Encoding.ASCII;
+		textEncoding ??= Encoding.UTF8;
 
 		using var writer = new BinaryWriter(outputStream, textEncoding, leaveOpen: true);
 
@@ -114,23 +114,7 @@ public static class VpkDirectoryTreeWriter
 			throw new InvalidDataException($"Invalid VPK relative path: \"{entry.RelativePath}\".");
 		}
 
-		var lastSlash = normalizedPath.LastIndexOf('/');
-		var filePart = lastSlash >= 0 ? normalizedPath[(lastSlash + 1)..] : normalizedPath;
-		var directoryPath = lastSlash >= 0 ? normalizedPath[..lastSlash] : string.Empty;
-		if (string.IsNullOrEmpty(directoryPath))
-		{
-			directoryPath = " ";
-		}
-
-		var lastDot = filePart.LastIndexOf('.');
-		if (lastDot <= 0 || lastDot == filePart.Length - 1)
-		{
-			throw new InvalidDataException($"VPK entry must include a file extension: \"{entry.RelativePath}\".");
-		}
-
-		var fileName = filePart[..lastDot];
-		var extension = filePart[(lastDot + 1)..];
-
+		var (directoryPath, fileName, extension) = VpkEntryPath.Split(normalizedPath);
 		return new ParsedEntry(
 			Extension: extension,
 			DirectoryPath: directoryPath,

@@ -1,3 +1,4 @@
+using Stunstick.App.IO;
 using Stunstick.App.Progress;
 using System.Text;
 
@@ -59,8 +60,7 @@ internal static class ApkUnpacker
 			throw new FileNotFoundException("Package file not found.", packagePath);
 		}
 
-		Directory.CreateDirectory(outputDirectory);
-		var outputRoot = EnsureTrailingSeparator(Path.GetFullPath(outputDirectory));
+		var outputRoot = PackageOutputPath.PrepareRoot(outputDirectory);
 
 		await using var inputStream = new FileStream(
 			packagePath,
@@ -90,20 +90,8 @@ internal static class ApkUnpacker
 			reporter.SetCurrentItem(entry.RelativePath);
 			reporter.SetMessage(null);
 
-			var outputPathFileName = GetSafeOutputPath(outputRoot, entry.RelativePath, keepFullPath);
-			var outputPath = Path.GetDirectoryName(outputPathFileName);
-			if (!string.IsNullOrEmpty(outputPath))
-			{
-				Directory.CreateDirectory(outputPath);
-			}
-
-			await using var outputStream = new FileStream(
-				outputPathFileName,
-				FileMode.Create,
-				FileAccess.Write,
-				FileShare.None,
-				bufferSize: DefaultBufferSize,
-				useAsync: true);
+			await using var output = new StagedOutputFile(PackageOutputPath.Resolve(outputRoot, entry.RelativePath, keepFullPath));
+			var outputStream = output.Stream;
 
 			inputStream.Seek(entry.DataOffset, SeekOrigin.Begin);
 			if (verifyCrc32)
@@ -142,6 +130,8 @@ internal static class ApkUnpacker
 					throw new EndOfStreamException($"Unexpected end of stream while extracting \"{entry.RelativePath}\" ({entry.DataSize:N0} bytes). The APK may be corrupted.", ex);
 				}
 			}
+
+			await output.CommitAsync();
 		}
 
 		reporter.Complete();
@@ -257,36 +247,5 @@ internal static class ApkUnpacker
 		var normalized = (pathFileName ?? string.Empty).Replace('\\', '/').Trim();
 		normalized = normalized.TrimStart('/');
 		return normalized;
-	}
-
-	private static string EnsureTrailingSeparator(string path)
-	{
-		if (string.IsNullOrEmpty(path))
-		{
-			return path;
-		}
-
-		return path.EndsWith(Path.DirectorySeparatorChar) ? path : path + Path.DirectorySeparatorChar;
-	}
-
-	private static string GetSafeOutputPath(string outputRootDirectory, string relativePath, bool keepFullPath)
-	{
-		var relativeForOutput = keepFullPath ? relativePath : Path.GetFileName(relativePath);
-
-		var normalizedRelativePath = (relativeForOutput ?? string.Empty).Replace('/', Path.DirectorySeparatorChar);
-		normalizedRelativePath = normalizedRelativePath.TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-
-		var candidate = Path.GetFullPath(Path.Combine(outputRootDirectory, normalizedRelativePath));
-
-		var comparison = OperatingSystem.IsWindows()
-			? StringComparison.OrdinalIgnoreCase
-			: StringComparison.Ordinal;
-
-		if (!candidate.StartsWith(outputRootDirectory, comparison))
-		{
-			throw new InvalidDataException($"Refusing to write outside output directory: \"{relativePath}\".");
-		}
-
-		return candidate;
 	}
 }

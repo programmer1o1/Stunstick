@@ -2,7 +2,7 @@
 
 ## How does Stunstick relate to Crowbar?
 
-Stunstick is a cross-platform fork with a C#/.NET 8 CLI and an Avalonia desktop app. The original VB.NET WinForms application remains in `Crowbar.sln`. [Original Crowbar downloads and discussion](https://steamcommunity.com/groups/CrowbarTool)
+Stunstick is a cross-platform fork with a C#/.NET 10 CLI and an Avalonia desktop app. The original VB.NET WinForms application remains in `Crowbar.sln`. [Original Crowbar downloads and discussion](https://steamcommunity.com/groups/CrowbarTool)
 
 ## Does every Crowbar model work?
 
@@ -15,6 +15,18 @@ For Source models, check that the matching `.vvd` and `.vtx` files are beside th
 ## Why did compilation produce an MDL but no PHY?
 
 The QC must include a collision directive and reference a collision SMD. StudioMDL also needs a compatible physics backend. The bundled macOS build supplies one. For other compilers and platforms, see the [collision setup notes](tools/studiomdl/README.md#collision-models-on-linuxmacos).
+
+## Why does the game not load models I compiled on a Mac?
+
+The StudioMDL in Stunstick 0.2.1 and earlier for macOS wrote model files with a layout that games cannot read. Update Stunstick and compile the QC again.
+
+## Why does StudioMDL say "Too many bones used in model"?
+
+The bundled StudioMDL makes models for games that allow 128 bones. Some games, such as Portal 2, allow more. Set the StudioMDL of that game in **Games** or **Compile**.
+
+## Which QC settings are lost when I decompile and compile a model?
+
+Lines that start with `//` in the QC are settings that the bundled StudioMDL does not know. If the StudioMDL of your game does, remove the slashes. A few settings are not written at all. See the [parity notes](parity.md#qc-settings).
 
 ## How do I report a bug?
 

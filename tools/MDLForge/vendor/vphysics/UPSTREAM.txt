@@ -2,3 +2,7 @@ Source: https://github.com/programmer1o1/MDLForge
 Commit: f239bb900c7973bc5f39a71cfbf76caab6b0351c
 Imported: vendor/vphysics/src and vendor/vphysics/LICENSE
 License: MIT (see LICENSE).
+
+Changed in Stunstick: cphyscollide.cpp, cphyscollide.h, phy_serialize.cpp and vphysics_module.cpp in vendor/vphysics/src.
+They now compute the rotation inertia, the drag areas, the surface deviation and the box sizes of the ledge tree.
+The formulas were found by comparing the numbers in compiled .phy files.

@@ -10,7 +10,10 @@ using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
 
-static class Program
+namespace Stunstick.SteamPipe;
+
+/// <summary>Talks to Steam. It runs in a process of its own, which the desktop app and the command line start from themselves.</summary>
+public static class SteamPipeProgram
 {
 	private static readonly JsonSerializerOptions JsonOptions = new()
 	{
@@ -52,7 +55,7 @@ static class Program
 			var initResult = SteamAPI.InitEx(out var steamErrorMsg);
 			if (initResult != ESteamAPIInitResult.k_ESteamAPIInitResult_OK)
 			{
-				return WriteError($"SteamAPI.Init failed: {initResult} {steamErrorMsg}".Trim());
+				return WriteError($"Could not connect to Steam. Start Steam, sign in, and try again. ({initResult}: {steamErrorMsg})");
 			}
 
 			warningHook = (severity, text) =>
@@ -638,8 +641,7 @@ static class Program
 		{
 			var assembly = Assembly.GetExecutingAssembly();
 			var version = assembly.GetName().Version?.ToString() ?? "unknown";
-			var location = string.IsNullOrWhiteSpace(assembly.Location) ? "(none)" : assembly.Location;
-			WriteEvent(new { type = "log", message = $"Steamworks: steam pipe assembly: {location} version={version}" });
+			WriteEvent(new { type = "log", message = $"Steamworks: steam pipe version={version}" });
 		}
 		catch
 		{
@@ -1531,6 +1533,12 @@ static class Program
 				AppContext.BaseDirectory,
 				Path.Combine(Path.GetTempPath(), "Stunstick", "SteamPipe", appId.ToString())
 			};
+
+			// Adding a file to a macOS app breaks its signature.
+			if (AppContext.BaseDirectory.Contains(".app/Contents/", StringComparison.Ordinal))
+			{
+				candidateDirs.RemoveAt(0);
+			}
 
 		string? chosenDir = null;
 		foreach (var dir in candidateDirs.Where(d => !string.IsNullOrWhiteSpace(d)))

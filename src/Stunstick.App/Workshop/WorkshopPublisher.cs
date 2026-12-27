@@ -12,31 +12,6 @@ namespace Stunstick.App.Workshop;
 internal static class WorkshopPublisher
 {
 	private const uint GarrysModAppId = 4000;
-	private static readonly string[] GarrysModAllowedContentTypes =
-	{
-		"ServerContent",
-		"gamemode",
-		"map",
-		"weapon",
-		"vehicle",
-		"npc",
-		"tool",
-		"effects",
-		"model"
-	};
-
-	private static readonly HashSet<string> GarrysModAllowedContentTags = new(StringComparer.OrdinalIgnoreCase)
-	{
-		"fun",
-		"roleplay",
-		"scenic",
-		"movie",
-		"realism",
-		"cartoon",
-		"water",
-		"comic",
-		"build"
-	};
 
 	private static readonly string[] RecommendedPayloadIgnorePatterns =
 	{
@@ -292,16 +267,7 @@ internal static class WorkshopPublisher
 		}
 		finally
 		{
-			foreach (var folder in cleanupFolders)
-			{
-				try
-				{
-					Directory.Delete(folder, recursive: true);
-				}
-				catch
-				{
-				}
-			}
+			DeleteTemporaryFolders(cleanupFolders);
 		}
 	}
 
@@ -377,25 +343,54 @@ internal static class WorkshopPublisher
 		}
 		finally
 		{
-			foreach (var folder in cleanupFolders)
-			{
-				try
-				{
-					Directory.Delete(folder, recursive: true);
-				}
-				catch
-				{
-				}
-			}
+			DeleteTemporaryFolders(cleanupFolders);
 		}
 	}
 
-	private static async Task<(string PayloadFolder, IReadOnlyList<string> CleanupFolders)> PrepareWorkshopPayloadFolderAsync(
+	/// <summary>Prepares the folder to upload. The caller deletes the cleanup folders, except when this fails.</summary>
+	internal static async Task<(string PayloadFolder, IReadOnlyList<string> CleanupFolders)> PrepareWorkshopPayloadFolderAsync(
 		WorkshopPublishRequest request,
 		CancellationToken cancellationToken)
 	{
 		var cleanupFolders = new List<string>();
+		try
+		{
+			var payloadFolder = await PrepareWorkshopPayloadFolderAsync(request, cleanupFolders, cancellationToken).ConfigureAwait(false);
+			return (payloadFolder, cleanupFolders);
+		}
+		catch
+		{
+			DeleteTemporaryFolders(cleanupFolders);
+			throw;
+		}
+	}
 
+	private static string AddTemporaryFolder(List<string> cleanupFolders)
+	{
+		var folder = Path.Combine(Path.GetTempPath(), "Stunstick", "Workshop", "Publish", Guid.NewGuid().ToString("N"));
+		cleanupFolders.Add(folder);
+		return folder;
+	}
+
+	private static void DeleteTemporaryFolders(IEnumerable<string> folders)
+	{
+		foreach (var folder in folders)
+		{
+			try
+			{
+				Directory.Delete(folder, recursive: true);
+			}
+			catch
+			{
+			}
+		}
+	}
+
+	private static async Task<string> PrepareWorkshopPayloadFolderAsync(
+		WorkshopPublishRequest request,
+		List<string> cleanupFolders,
+		CancellationToken cancellationToken)
+	{
 		var inputPath = request.ContentFolder;
 		var inputIsFile = File.Exists(inputPath);
 		var inputIsDirectory = !inputIsFile && Directory.Exists(inputPath);
@@ -415,36 +410,27 @@ internal static class WorkshopPublisher
 			}
 
 			(request.Progress)?.Report(new StunstickProgress("Workshop Publish", 0, 0, Message: "Preparing single-file payload folder..."));
-			var prepared = CreateSingleFilePayloadFolder(inputPath);
-			cleanupFolders.Add(prepared.CleanupFolder);
-			payloadFolder = prepared.PayloadFolder;
+			payloadFolder = CreateSingleFilePayloadFolder(inputPath, AddTemporaryFolder(cleanupFolders));
 		}
 		else if (request.StageCleanPayload && request.AppId != GarrysModAppId && !IsVpkWorkshopPayloadFolder(payloadFolder))
 		{
 			(request.Progress)?.Report(new StunstickProgress("Workshop Publish", 0, 0, Message: "Staging clean payload folder..."));
-			var prepared = CreateStagedPayloadFolder(payloadFolder, cancellationToken);
-			cleanupFolders.Add(prepared.CleanupFolder);
-			payloadFolder = prepared.PayloadFolder;
+			payloadFolder = CreateStagedPayloadFolder(payloadFolder, AddTemporaryFolder(cleanupFolders), cancellationToken);
 		}
 
 		if (request.AppId == GarrysModAppId && inputIsDirectory && !IsGarrysModWorkshopPayloadFolder(payloadFolder))
 		{
 			(request.Progress)?.Report(new StunstickProgress("Workshop Publish", 0, 0, Message: "Packing .gma for Garry's Mod..."));
-			var prepared = await CreateGarrysModPayloadFolderAsync(payloadFolder, request, cancellationToken).ConfigureAwait(false);
-			cleanupFolders.Add(prepared.CleanupFolder);
-			payloadFolder = prepared.PayloadFolder;
+			payloadFolder = await CreateGarrysModPayloadFolderAsync(payloadFolder, AddTemporaryFolder(cleanupFolders), request, cancellationToken).ConfigureAwait(false);
 		}
 
 		if (request.PackToVpkBeforeUpload && request.AppId != GarrysModAppId && inputIsDirectory && !IsVpkWorkshopPayloadFolder(payloadFolder))
 		{
 			(request.Progress)?.Report(new StunstickProgress("Workshop Publish", 0, 0, Message: "Packing .vpk (workshop payload)..."));
-			var prepared = await CreateVpkPayloadFolderAsync(payloadFolder, request, cancellationToken).ConfigureAwait(false);
-			cleanupFolders.Add(prepared.CleanupFolder);
-			payloadFolder = prepared.PayloadFolder;
+			payloadFolder = await CreateVpkPayloadFolderAsync(payloadFolder, AddTemporaryFolder(cleanupFolders), request, cancellationToken).ConfigureAwait(false);
 		}
 
-		var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-		return (Path.GetFullPath(payloadFolder), cleanupFolders.Distinct(comparer).ToArray());
+		return Path.GetFullPath(payloadFolder);
 	}
 
 	private static void WriteWorkshopVdf(
@@ -477,7 +463,8 @@ internal static class WorkshopPublisher
 		}
 		sb.AppendLine("}");
 
-		File.WriteAllText(vdfPath, sb.ToString(), Encoding.UTF8);
+		// SteamCMD reads the first characters as they are, so leave out the byte order mark.
+		File.WriteAllText(vdfPath, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 	}
 
 	private static bool IsGarrysModWorkshopPayloadFolder(string contentFolder)
@@ -497,9 +484,7 @@ internal static class WorkshopPublisher
 		return files.Length == 1 && string.Equals(Path.GetExtension(files[0]), ".gma", StringComparison.OrdinalIgnoreCase);
 	}
 
-	private readonly record struct PreparedPayload(string PayloadFolder, string CleanupFolder);
-
-	private static PreparedPayload CreateStagedPayloadFolder(string inputDirectory, CancellationToken cancellationToken)
+	private static string CreateStagedPayloadFolder(string inputDirectory, string tempRoot, CancellationToken cancellationToken)
 	{
 		var fullPath = Path.GetFullPath(inputDirectory);
 		if (!Directory.Exists(fullPath))
@@ -507,11 +492,9 @@ internal static class WorkshopPublisher
 			throw new DirectoryNotFoundException($"Content folder not found: \"{inputDirectory}\".");
 		}
 
-		var guid = Guid.NewGuid().ToString("N");
-		var tempRoot = Path.Combine(Path.GetTempPath(), "Stunstick", "Workshop", "Publish", $"stage_{guid}");
 		var payloadFolder = Path.Combine(tempRoot, "payload");
 		CopyDirectory(fullPath, payloadFolder, cancellationToken, excludeCommonJunk: true);
-		return new PreparedPayload(PayloadFolder: payloadFolder, CleanupFolder: tempRoot);
+		return payloadFolder;
 	}
 
 	private static bool IsVpkWorkshopPayloadFolder(string contentFolder)
@@ -541,7 +524,7 @@ internal static class WorkshopPublisher
 		});
 	}
 
-	private static PreparedPayload CreateSingleFilePayloadFolder(string inputFilePath)
+	private static string CreateSingleFilePayloadFolder(string inputFilePath, string tempRoot)
 	{
 		var fullPath = Path.GetFullPath(inputFilePath);
 		if (!File.Exists(fullPath))
@@ -549,8 +532,6 @@ internal static class WorkshopPublisher
 			throw new FileNotFoundException("Content file not found.", inputFilePath);
 		}
 
-		var guid = Guid.NewGuid().ToString("N");
-		var tempRoot = Path.Combine(Path.GetTempPath(), "Stunstick", "Workshop", "Publish", $"file_{guid}");
 		var payloadFolder = Path.Combine(tempRoot, "payload");
 		Directory.CreateDirectory(payloadFolder);
 
@@ -567,7 +548,7 @@ internal static class WorkshopPublisher
 			File.Copy(sourcePath, Path.Combine(payloadFolder, fileName), overwrite: true);
 		}
 
-		return new PreparedPayload(PayloadFolder: payloadFolder, CleanupFolder: tempRoot);
+		return payloadFolder;
 	}
 
 	private static IReadOnlyList<string>? TryGetVpkMultiFilePayloadFiles(string inputFilePath)
@@ -653,10 +634,8 @@ internal static class WorkshopPublisher
 			.ToArray();
 	}
 
-	private static async Task<PreparedPayload> CreateVpkPayloadFolderAsync(string inputDirectory, WorkshopPublishRequest request, CancellationToken cancellationToken)
+	private static async Task<string> CreateVpkPayloadFolderAsync(string inputDirectory, string tempRoot, WorkshopPublishRequest request, CancellationToken cancellationToken)
 	{
-		var guid = Guid.NewGuid().ToString("N");
-		var tempRoot = Path.Combine(Path.GetTempPath(), "Stunstick", "Workshop", "Publish", $"vpk_{guid}");
 		var payloadFolder = Path.Combine(tempRoot, "payload");
 		Directory.CreateDirectory(payloadFolder);
 
@@ -701,13 +680,11 @@ internal static class WorkshopPublisher
 			throw new InvalidDataException("Failed to create VPK payload for publish.");
 		}
 
-		return new PreparedPayload(PayloadFolder: payloadFolder, CleanupFolder: tempRoot);
+		return payloadFolder;
 	}
 
-	private static async Task<PreparedPayload> CreateGarrysModPayloadFolderAsync(string inputDirectory, WorkshopPublishRequest request, CancellationToken cancellationToken)
+	private static async Task<string> CreateGarrysModPayloadFolderAsync(string inputDirectory, string tempRoot, WorkshopPublishRequest request, CancellationToken cancellationToken)
 	{
-		var guid = Guid.NewGuid().ToString("N");
-		var tempRoot = Path.Combine(Path.GetTempPath(), "Stunstick", "Workshop", "Publish", $"gmod_{guid}");
 		var payloadFolder = Path.Combine(tempRoot, "payload");
 		Directory.CreateDirectory(payloadFolder);
 
@@ -780,7 +757,8 @@ internal static class WorkshopPublisher
 		var packRequest = new PackRequest(
 			InputDirectory: packInput,
 			OutputPackagePath: gmaPath,
-			Progress: request.Progress);
+			Progress: request.Progress,
+			ReportWarning: warning => request.Output?.Report($"Warning: {warning}"));
 
 		await GmaPacker.PackAsync(packRequest, new ToolchainLauncher(new SystemProcessLauncher()), cancellationToken).ConfigureAwait(false);
 
@@ -789,7 +767,7 @@ internal static class WorkshopPublisher
 			throw new InvalidDataException("Failed to create GMA payload for publish.");
 		}
 
-		return new PreparedPayload(PayloadFolder: payloadFolder, CleanupFolder: tempRoot);
+		return payloadFolder;
 	}
 
 	private static string SanitizeFileName(string input)
@@ -945,7 +923,7 @@ internal static class WorkshopPublisher
 		if (!TryGetString(obj, "type", out _) && !string.IsNullOrWhiteSpace(request.ContentType))
 		{
 			var typeInput = request.ContentType.Trim();
-			var canonicalType = GarrysModAllowedContentTypes.FirstOrDefault(t => string.Equals(t, typeInput, StringComparison.OrdinalIgnoreCase));
+			var canonicalType = GmaAddonJson.Types.FirstOrDefault(t => string.Equals(t, typeInput, StringComparison.OrdinalIgnoreCase));
 			if (canonicalType is not null)
 			{
 				obj["type"] = canonicalType;
@@ -960,7 +938,7 @@ internal static class WorkshopPublisher
 				.Select(t => t?.Trim())
 				.Where(t => !string.IsNullOrWhiteSpace(t))
 				.Select(t => t!.ToLowerInvariant())
-				.Where(t => GarrysModAllowedContentTags.Contains(t))
+				.Where(t => GmaAddonJson.Tags.Contains(t))
 				.Distinct(StringComparer.OrdinalIgnoreCase)
 				.Take(2)
 				.ToArray() ?? Array.Empty<string>();
@@ -1039,8 +1017,8 @@ internal static class WorkshopPublisher
 		string? contentType,
 		IReadOnlyList<string>? contentTags)
 	{
-		var typeInput = string.IsNullOrWhiteSpace(contentType) ? "ServerContent" : contentType.Trim();
-		var canonicalType = GarrysModAllowedContentTypes.FirstOrDefault(t => string.Equals(t, typeInput, StringComparison.OrdinalIgnoreCase));
+		var typeInput = string.IsNullOrWhiteSpace(contentType) ? GmaAddonJson.DefaultType : contentType.Trim();
+		var canonicalType = GmaAddonJson.Types.FirstOrDefault(t => string.Equals(t, typeInput, StringComparison.OrdinalIgnoreCase));
 		if (canonicalType is null)
 		{
 			throw new InvalidDataException($"Invalid Garry's Mod addon type: \"{typeInput}\".");
@@ -1060,7 +1038,7 @@ internal static class WorkshopPublisher
 
 		foreach (var tag in cleanedTags)
 		{
-			if (!GarrysModAllowedContentTags.Contains(tag))
+			if (!GmaAddonJson.Tags.Contains(tag))
 			{
 				throw new InvalidDataException($"Invalid Garry's Mod addon tag: \"{tag}\".");
 			}

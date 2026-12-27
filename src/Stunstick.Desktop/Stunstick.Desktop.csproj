@@ -1,11 +1,17 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>Stunstick</AssemblyName>
     <ApplicationIcon>Assets/stunstick.ico</ApplicationIcon>
     <Product>Stunstick</Product>
     <UsedAvaloniaProducts></UsedAvaloniaProducts>
+  </PropertyGroup>
+
+  <!-- Without this, .NET stops at launch on a Linux system that does not have the ICU library. Stunstick has no use for regional settings. -->
+  <PropertyGroup Condition="$(RuntimeIdentifier.StartsWith('linux'))">
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <PredefinedCulturesOnly>false</PredefinedCulturesOnly>
   </PropertyGroup>
 
   <ItemGroup>
@@ -14,29 +20,16 @@
 
   <ItemGroup>
     <ProjectReference Include="..\\Stunstick.App\\Stunstick.App.csproj" />
-    <ProjectReference Include="..\\Stunstick.SteamPipe\\Stunstick.SteamPipe.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\\Stunstick.SteamPipe\\Stunstick.SteamPipe.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="11.3.10" />
     <PackageReference Include="Avalonia.Desktop" Version="11.3.10" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.10" />
-    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.10" />
+    <!-- Avalonia 11.3.10 asks for 0.21.2, which has a known vulnerability (GHSA-xrw6-gwf8-vvr9). -->
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />
   </ItemGroup>
-
-  <Target Name="CopySteamPipeToOutput" AfterTargets="Build">
-    <PropertyGroup>
-      <_SteamPipeOutput>$(MSBuildProjectDirectory)/../Stunstick.SteamPipe/bin/$(Configuration)/$(TargetFramework)/</_SteamPipeOutput>
-    </PropertyGroup>
-    <ItemGroup>
-      <_SteamPipeFiles Include="$(_SteamPipeOutput)**/*" />
-    </ItemGroup>
-    <Copy
-      SourceFiles="@(_SteamPipeFiles)"
-      DestinationFiles="@(_SteamPipeFiles->'$(OutputPath)%(RecursiveDir)%(Filename)%(Extension)')"
-      SkipUnchangedFiles="true"
-      Condition="'@(_SteamPipeFiles)' != ''" />
-  </Target>
 
   <Target Name="CopyBundledStudioMdlToOutput" AfterTargets="Build">
     <PropertyGroup>

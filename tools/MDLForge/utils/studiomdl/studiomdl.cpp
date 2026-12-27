@@ -1112,6 +1112,10 @@ void Grab_Animation( s_source_t *psource )
 					psource->endframe = t;
 				}
 				t -= psource->startframe;
+				if (t >= MAXSTUDIOANIMFRAMES)
+				{
+					MdlError( "Too many frames in animation %s, max %d\n", psource->filename, MAXSTUDIOANIMFRAMES );
+				}
 
 				if (psource->rawanim[t] == NULL)
 				{

@@ -23,18 +23,31 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Setup .NET 8
-        uses: actions/setup-dotnet@v4
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 10.0.x
 
+      # Shows a warning when a dependency has a known vulnerability.
       - name: Restore
-        run: dotnet restore Stunstick.CrossPlatform.sln
+        run: dotnet restore Stunstick.CrossPlatform.sln -p:NuGetAudit=true -p:NuGetAuditMode=all
 
       - name: Build
-        run: dotnet build Stunstick.CrossPlatform.sln -c Release --no-restore /p:VersionSuffix=${{ env.STUNSTICK_VERSION_SUFFIX }}
+        run: dotnet build Stunstick.CrossPlatform.sln -c Release --no-restore -p:VersionSuffix=${{ env.STUNSTICK_VERSION_SUFFIX }}
 
       - name: Test
         run: dotnet test Stunstick.CrossPlatform.sln -c Release --no-build
+
+      - name: Start the desktop app
+        shell: bash
+        run: |
+          app=src/Stunstick.Desktop/bin/Release/net10.0/Stunstick
+          case "$RUNNER_OS" in
+            Linux)
+              sudo apt-get update -q && sudo apt-get install -yq xvfb libx11-6 libxext6 libxrandr2 libxi6 libxcursor1 libice6 libsm6 libfontconfig1
+              xvfb-run -a bash scripts/packaging/smoke-test-desktop.sh "$app" ;;
+            Windows) bash scripts/packaging/smoke-test-desktop.sh "$app.exe" ;;
+            *) bash scripts/packaging/smoke-test-desktop.sh "$app" ;;
+          esac

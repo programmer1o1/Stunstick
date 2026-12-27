@@ -1,10 +1,10 @@
-# Stunstick parity tracker — original Crowbar (WinForms VB) vs cross-platform (.NET 8)
+# Stunstick parity tracker — original Crowbar (WinForms VB) vs cross-platform (.NET 10)
 
 Stunstick covers the main Crowbar workflows, with known gaps in legacy MDL support, the Workshop publish grid, and Windows Explorer actions.
 
 Compared codebases:
 - **Original app**: bundled Crowbar 0.74 (fork point `0d46f3b`), built from `Crowbar.sln` (VB.NET WinForms, .NET Framework 4)
-- **Cross-platform fork (Stunstick)**: `Stunstick.CrossPlatform.sln` (C#/.NET 8) — `src/Stunstick.App` (logic) + `src/Stunstick.Desktop` (Avalonia UI) + `src/Stunstick.Cli` (CLI)
+- **Cross-platform fork (Stunstick)**: `Stunstick.CrossPlatform.sln` (C#/.NET 10) — `src/Stunstick.App` (logic) + `src/Stunstick.Desktop` (Avalonia UI) + `src/Stunstick.Cli` (CLI)
 
 ## Legend
 
@@ -17,7 +17,7 @@ Statuses reflect source review. See [verification coverage](#verification-covera
 
 ## Scope decisions (intentional differences)
 
-- 🟡 Windows file associations register the standard `open` action. Crowbar's Explorer commands for viewing, decompiling, and compiling have no Stunstick equivalent. macOS/Linux file associations are outside the current implementation. [Windows registration](src/Stunstick.Desktop/MainWindow.axaml.cs#L2141)
+- 🟡 Windows file associations register the standard `open` action. Crowbar's Explorer commands for viewing, decompiling, and compiling have no Stunstick equivalent. macOS/Linux file associations are outside the current implementation. [Windows registration](src/Stunstick.Desktop/MainWindow.Settings.cs#L650)
 - 🚫 The Crowbar in-app updater is out of scope.
 - ✅ Both apps offer a single-instance toggle. Stunstick defaults to enabled and reads the preference at launch. [Crowbar startup](Crowbar/Core/-%20Application/Main.vb#L40) · [Stunstick startup](src/Stunstick.Desktop/Program.cs#L11)
 
@@ -25,7 +25,7 @@ Statuses reflect source review. See [verification coverage](#verification-covera
 
 - ➕ Scriptable CLI for most workflows (`src/Stunstick.Cli/Program.cs`): `inspect`, `unpack`, `pack`, `decompile`, `compile`, `view`, `download`, `publish`, `delete`, `quota`, `list`.
 - ➕ Windows/Linux/macOS support; can launch Windows-only tools via Wine (`studiomdl.exe`, `hlmv.exe`, `hammer.exe`) when needed.
-- ➕ Workshop helper process `Stunstick.SteamPipe` (Steamworks.NET) to isolate Steamworks calls from the UI/CLI process.
+- ➕ Steamworks calls (`Stunstick.SteamPipe`, Steamworks.NET) run in a helper process, apart from the UI/CLI process. The helper is the same program, started again.
 
 ## Tab mapping (original → cross-platform)
 
@@ -102,7 +102,7 @@ Original: `Crowbar/Widgets/Main Tabs/SetUpGamesUserControl.vb`, `Crowbar/Core/Ga
   - ✅ Hammer path
   - ✅ “Packer tool” path (VPK/GMAD) stored per preset and routable to Pack tab
 - ✅ Run game + open mapping tool (cross-platform Games tab buttons).
-- ✅ The engine selector and per-engine tool fields cover GoldSource, Source, and Source 2 presets. The desktop reports Source 2 workflow support as unavailable when it detects a Source 2-only install. [Game detection and tool paths](src/Stunstick.Desktop/MainWindow.axaml.cs#L6955)
+- ✅ The engine selector and per-engine tool fields cover GoldSource, Source, and Source 2 presets. The desktop reports Source 2 workflow support as unavailable when it detects a Source 2-only install. [Game detection and tool paths](src/Stunstick.Desktop/MainWindow.Games.cs#L896)
 
 ### Download (Workshop)
 
@@ -172,7 +172,7 @@ Cross-platform status:
 
 - ✅ Viewer launch exists (`View` tab + Games tab tool discovery/overrides).
 - ✅ Mapping tool + run game exist (View tab and Games tab buttons).
-- 🟡 Preview is integrated into `View` with a built-in wireframe and data viewer. The geometry loaders reject GoldSource v10 and MDLZ. HLMV launch uses a separate path. [Preview loader](src/Stunstick.App/Viewer/MdlPreviewLoader.cs#L50) · [HLMV launcher](src/Stunstick.App/StunstickApplication.cs#L807)
+- 🟡 Preview is integrated into `View` with a built-in wireframe and data viewer. The geometry loaders reject GoldSource v10 and MDLZ. HLMV launch uses a separate path. [Preview loader](src/Stunstick.App/Viewer/MdlPreviewLoader.cs#L50) · [HLMV launcher](src/Stunstick.App/StunstickApplication.cs)
 - ✅ MDL “data viewer” is built into `View` (Data tab; auto-run, shows header counts + lists), and is also available in `Inspect`.
 - ✅ “Override MDL version” UI exists (View → Data tab) for the data viewer/inspect read.
 
@@ -196,6 +196,7 @@ Original: `Crowbar/Widgets/Main Tabs/DecompileUserControl.vb`
   - ✅ physics SMD (supported cases)
   - ✅ Collision QC with mass, ragdoll constraints, and collision pairs when the PHY contains the corresponding metadata
   - ✅ Blank bodygroup choices, eyeball and eyelid directives, and IK chains for supported Source models
+  - 🟡 Attachments, hitboxes, surface properties, contents, sequence and animation options, key values, and other model settings. See [QC settings](#qc-settings).
 - ✅ Optional outputs:
   - ✅ bone animation SMD output (supports external `.ani` animblocks, root and piecewise motion, and corrective SMDs for delta sequences)
   - ✅ QC weightlists reconstructed from the compiled sequence bone weights, including blended sequences
@@ -232,7 +233,22 @@ Original: `Crowbar/Widgets/Main Tabs/DecompileUserControl.vb`
 | Legacy v27–32 and v35–37 | Parser paths marked incomplete in the factory | Unsupported |
 | Source v44–49, v52–56, v58–59 | Parser paths available, with v52 and v53 marked unfinished in the factory | Accepted by the Source reader. Output equivalence remains unverified across these versions. |
 
-[Crowbar model factory and header reader](Crowbar/Core/GameModel/-%20Base/SourceModel.vb#L8) · [Stunstick Source version guard](src/Stunstick.Core/Mdl/MdlReader.cs#L214) · [Stunstick GoldSource and MDLZ dispatch](src/Stunstick.App/Decompile/MdlDecompiler.cs#L80)
+[Crowbar model factory and header reader](Crowbar/Core/GameModel/-%20Base/SourceModel.vb#L8) · [Stunstick Source version guard](src/Stunstick.Core/Mdl/MdlReader.cs) · [Stunstick GoldSource and MDLZ dispatch](src/Stunstick.App/Decompile/MdlDecompiler.cs#L80)
+
+#### QC settings
+
+For Source models of versions 44 to 49, the QC file restores these settings:
+
+- Surface properties and contents of the model and its bones, `$illumposition`, `$eyeposition`, `$cbox`, `$bbox`, and model flags such as `$mostlyopaque` and `$ambientboost`
+- Attachments, hitbox sets, bone controllers, `$bonemerge`, `$limitrotation`, `$screenalign`, and `$bonesaveframe`
+- Pose parameters, activities, events, fades, transition nodes, layers, IK locks, IK rules, and other sequence options
+- Key values of the model and its sequences, included models, `$animatedfriction`, and the break pieces in `$collisiontext`
+
+Settings that the bundled StudioMDL does not know are written as comments. These are `$maxeyedeflection`, `$donotcastshadows`, `$casttextureshadows`, `$worldalign`, `$illumposition` with a bone, capsule hitboxes, `activitymodifier`, and `posecycle`.
+
+These are not written: `$bodygrouppreset`, mouths, and the sequence options `animtag`, `rootdriver`, `worldrelative`, and `localhierarchy`. For other model versions, only the outputs listed above this section are available.
+
+[QC settings reader](src/Stunstick.Core/Mdl/MdlQcDataReader.cs) · [QC settings writer](src/Stunstick.App/Decompile/MdlQcDataWriter.cs) · [Tests](src/Stunstick.App.Tests/QcSettingsTests.cs)
 
 ### Compile (QC → MDL via StudioMDL)
 
@@ -287,13 +303,15 @@ Original: `Crowbar/Widgets/Main Tabs/PackUserControl.vb`
   - ✅ VPK
   - ✅ FPX
   - ✅ GMA
-- Free-form packer options (Desktop `Pack → Packer opts` and CLI `pack --opts "<text>"`) can route VPK packing through an external VPK tool. The FPX writer rejects direct options and external VPK tools. [Packer dispatch](src/Stunstick.App/StunstickApplication.cs#L1220)
+- Free-form packer options (Desktop `Pack → Packer opts` and CLI `pack --opts "<text>"`) can route VPK packing through an external VPK tool. The FPX writer rejects direct options and external VPK tools. [Packer dispatch](src/Stunstick.App/StunstickApplication.cs)
 - ✅ VPK features:
   - ✅ multi-file VPK option
   - ✅ VPK v2 MD5 sections option
   - ✅ split (MB), preload bytes, VPK version selection (cross-platform adds more knobs here)
 - ✅ GMA features:
-  - Title/description/author/version, tags textbox, addon.json helper, ignore patterns and whitelist toggle; optional GMAD path via CLI.
+  - The built-in packer follows the [GMAD source](https://github.com/Facepunch/gmad): lower-case paths, the type and tags stored with the description, `ignore` patterns matched against the whole path, and a closing checksum. It warns about files and tags that GMAD refuses, including empty files, but still packs them.
+  - Title/description/author/version, addon type (CLI: `--gma-type`), tags textbox, addon.json helper, ignore patterns and whitelist toggle; optional GMAD path via CLI.
+- VPK and GMA packing skips `.DS_Store`, `._*`, `Thumbs.db`, and `desktop.ini`. A failed or canceled pack leaves an existing package unchanged.
 - ✅ Operational controls:
   - Skip current folder (batch), log-file toggle, ignore whitelist warnings toggle, cancel/progress supported.
 
@@ -323,8 +341,8 @@ Cross-platform status:
   - ✅ list my items + quota via Steamworks (`Stunstick.SteamPipe`)
   - ✅ optional SteamCMD publish path (extra; not in original UI)
 - 🟡 Published-item management:
-  - Local drafts have a dirty marker. Published-item rows show ID, title, posted and updated dates, visibility, and owner when Steam supplies those details. The owner uses the signed-in Steam display name when available and falls back to the Steam ID. [List item formatting](src/Stunstick.Desktop/MainWindow.axaml.cs#L246)
-  - Search supports ID, title, description, and owner. All-fields search also matches tags. Crowbar's grid offers per-column sorting. [Desktop controls](src/Stunstick.Desktop/MainWindow.axaml#L918) · [Crowbar grid setup](Crowbar/Widgets/Main%20Tabs/PublishUserControl.vb#L174)
+  - Local drafts have a dirty marker. Published-item rows show ID, title, posted and updated dates, visibility, and owner when Steam supplies those details. The owner uses the signed-in Steam display name when available and falls back to the Steam ID. [List item formatting](src/Stunstick.Desktop/MainWindow.WorkshopPublish.cs#L39)
+  - Search supports ID, title, description, and owner. All-fields search also matches tags. Crowbar's grid offers per-column sorting. [Desktop controls](src/Stunstick.Desktop/MainWindow.axaml#L922) · [Crowbar grid setup](Crowbar/Widgets/Main%20Tabs/PublishUserControl.vb#L174)
   - Tag presets, quota, and “Use in Download” are available.
 
 ### Options (app behavior + shell integration)
@@ -377,7 +395,7 @@ Original: `EditUserControl.vb`, `PatchUserControl.vb`
 
 ## Verification coverage
 
-- CI is configured to build and run the Stunstick test project on Windows, macOS, and Linux. The checked-in tests cover header serialization, QC parsing and dry-run checks, synthetic shadow LOD output, and ZIP post-processing for Workshop downloads. [CI workflow](.github/workflows/ci.yml) · [Tests](src/Stunstick.App.Tests/)
+- CI is configured to build and run the Stunstick test project on Windows, macOS, and Linux. The checked-in tests cover header serialization, QC parsing and dry-run checks, synthetic shadow LOD output, QC settings and collision models of three compiled models, and ZIP and LZMA post-processing for Workshop downloads. They also cover VPK, FPX, and GMA round trips, extraction from synthetic APK and HFS archives, damaged and hostile archives, and canceled packs. [CI workflow](.github/workflows/ci.yml) · [Tests](src/Stunstick.App.Tests/)
 - CLI round trips on macOS covered a simple v44 mesh and a v49 animation-only model. The v44 mesh triangles matched, and the yaw difference was 0.0099°. The v49 comparison matched animation names, frame rates and counts, sequence blend grids, and all 56 root-motion segment end frames and flags. Re-exported bone transforms differed by up to 0.0435 model units in translation and 0.418° in orientation. These fixtures cover only part of the supported formats and QC features.
 - Live Garry's Mod Workshop listing and quota queries succeeded on Apple Silicon macOS. The SteamPipe listing returned owner names and IDs, posted and updated timestamps, and visibility.
 - A live Garry's Mod Steamworks download produced a GMA archive. Stunstick inspected it and extracted all 21 files with CRC verification. A separate synthetic Workshop item was published, updated, and deleted. Steam reported Private visibility before and after the update and confirmed all pre-existing items were still listed after cleanup.
@@ -389,13 +407,20 @@ Original: `EditUserControl.vb`, `PatchUserControl.vb`
 - The corrected exports match Crowbar's collision masses for the wood pallet, Buggy, and Kleiner (20, 800, and 90). Kleiner's collision QC has the same 42 joint constraints and 13 collision pairs. Its QC also exports two eyeballs, four eyelids, and four IK chains. Buggy exports 28 corrective animation SMDs, and both Buggy and Kleiner preserve their blank bodygroup choices.
 - Buggy's QC matches Crowbar's 13 weightlists and 38 animation assignments. After recompilation, all 31 bone weights in each of the 36 sequences match the original MDL. The compiled format stores combined sequence weights, which Stunstick applies to each animation in a blend.
 - Kleiner's VRD matches Crowbar's 13 procedural helpers and 67 triggers numerically. The bundled compiler preserved all 67 triggers, with a maximum orientation difference of 0.000024° on read-back. Sierra's 18 jiggle-bone rules match Crowbar's QC, and every field round-tripped exactly with the bundled compiler on the full model.
-- The bundled macOS StudioMDL rebuilt the full Sierra export, which has 77,450 triangles in its largest SMD. Stunstick read all five meshes from the resulting 64-bit MDL records. All 95,706 render triangles matched their input materials and geometry, with a maximum corner displacement of 0.000034 model units. The re-exported physics mesh retained all 1,400 triangles. The VVD, VTX, and PHY payloads matched the newer local MDLForge build, and their checksums matched the rebuilt MDL. An SMD above the new 262,144-triangle capacity failed with a compiler error.
+- The bundled macOS StudioMDL rebuilt the full Sierra export, which has 77,450 triangles in its largest SMD. Stunstick read all five meshes back. That build still wrote MDL records in a 64-bit layout, which games cannot read. This is fixed since version 0.3.0, and Stunstick can still open those models. All 95,706 render triangles matched their input materials and geometry, with a maximum corner displacement of 0.000034 model units. The re-exported physics mesh retained all 1,400 triangles. The VVD, VTX, and PHY payloads matched the newer local MDLForge build, and their checksums matched the rebuilt MDL. An SMD above the new 262,144-triangle capacity failed with a compiler error.
 - All three Stunstick exports recompiled to MDL and PHY with the bundled StudioMDL and the macOS MDLForge physics library. On read-back, the matching checksums, masses, and collision triangle counts (72, 96, and 804) were verified. Kleiner preserved 42 joint constraints and 13 collision pairs by count. The Sierra model's generated `.phy` also worked in-game in a user test. In-game animation and physics parity for the three comparison fixtures remains unverified.
+- On December 27, 2026, 368 Source models from Half-Life 2 and its episodes, Counter-Strike: Source, Garry's Mod, Portal, and Portal 2 were decompiled and compiled again with the bundled macOS StudioMDL. 358 kept their triangles, bounds, bones, and physics. Two lost one triangle without any area. Five took the compiler longer than the one-minute limit of the check. Three exceeded compiler limits: frames in one animation, number of source files, and length of a material name. All 477 GoldSource v10 models in Half-Life decompiled.
+- The model viewer of Garry's Mod loads a wood pallet, Barney, and the Combine dropship that were rebuilt this way, with their physics, materials, and included animations. It rejects the same pallet when StudioMDL from version 0.2.1 or earlier for macOS compiled it.
+- On December 28, 2026, all 171 tests also passed as a Windows program under Wine on macOS. They have not run on Windows itself or on Linux since the changes for version 0.3.0.
+- The collision models of 719 models from Half-Life 2 and Counter-Strike: Source, with 1,054 solids, were decompiled and compiled again the same way. All of them are in the same place and have the same size as the originals. The rotation inertia differs by less than 0.5% for 90% of the solids and by less than 15% for 99%. The biggest differences come from flat pieces of cardboard, which have no thickness in the originals. Valve's current StudioMDL also differs from the original files, by similar amounts for most of the outliers that were checked. For `bridge_internals03`, only the bundled StudioMDL differs, by 20%.
+- Of 179 models from Half-Life 2: Episode Two, Portal 2, and Garry's Mod, 178 could be compiled again, with the collision model within 0.2 units of the original place. The other one has too many frames in one animation.
+- A Counter-Strike: Source server on macOS, through CrossOver, loaded 26 rebuilt Half-Life 2 props, Barney, and the Combine dropship. Bounds, bones, attachments, animation lengths, and trace hits matched within 0.01 units for the four models that were compared in detail. In a second run, 24 props and Barney's ragdoll were dropped from the same places as the originals. All came to rest. 23 props ended within 7 units of the originals, and a flat piece of cardboard and the ragdoll ended 28 and 20 units away.
+- The model viewer of Counter-Strike: Source drew seven of these rebuilt models: Barney, Alyx, a refrigerator, a pallet, a drum, a car, and the Combine dropship. In screenshots, at most 0.1% of the pixels differed visibly from the original model. The models have not been seen in the game client yet, because it needs Steam to enter a map.
 - The decompile comparison script defaults to `~/Documents/decompiled models/` and accepts `--reference-root` for a different corpus. It requires manifests that point to readable source models and fails on unreadable inputs or differing outputs after checking both UV conventions. The default corpus was absent during the parity review. [Decompile comparison script](scripts/regression/decompile_regress.sh)
 
 | Area | Side-by-side check still open |
 |---|---|
-| Model decompile | Repeat the mesh, skin-weight, facial animation, sequence weightlist, and procedural bone comparisons across more model versions and rule types. Check GoldSource texture exports on real embedded and companion textures and verify recompilation. Verify the rebuilt models in-game. |
+| Model decompile | Repeat the mesh, skin-weight, facial animation, sequence weightlist, and procedural bone comparisons across more model versions and rule types. Check GoldSource texture exports on real embedded and companion textures and verify recompilation. Look at the rebuilt models in a running game client. So far, only a game server and model viewers have loaded them. |
 | Compile and view | Use the same game, StudioMDL, and HLMV versions. Compare batch output paths, definebones, view-as-replacement, and the bundled-tool or Wine path where applicable. |
 | Pack and unpack | Cross-open representative archives, compare extracted paths and bytes, and exercise split VPKs, integrity checks, and GMA whitelist handling. |
 | Workshop | Verify direct web downloads and compressed LZMA-to-GMA conversion. Repeat the live Steamworks checks on additional games and platforms. |
