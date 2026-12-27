@@ -106,7 +106,12 @@ jobs:
           VERSION: ${{ needs.package.outputs.version }}
         run: |
           name="Stunstick-v$VERSION-${{ matrix.rid }}"
-          unzip -q "dist/$name.zip" -d unpacked
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # Git Bash has no unzip.
+            pwsh -NoProfile -Command "Expand-Archive 'dist/$name.zip' unpacked"
+          else
+            unzip -q "dist/$name.zip" -d unpacked
+          fi
           package="$PWD/unpacked/$name"
           case "$RUNNER_OS" in
             Linux)

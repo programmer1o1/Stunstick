@@ -10,7 +10,8 @@ stunstick=("$@")
 
 models="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../src/Stunstick.App.Tests/TestModels" && pwd)"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# Windows can refuse to delete the current folder or a file that was just closed. That is no failed check.
+trap 'cd /; rm -rf "$work" || true' EXIT
 cd "$work"
 
 fail() { echo "FAILED: $1" >&2; [[ ! -f log.txt ]] || cat log.txt >&2; exit 1; }

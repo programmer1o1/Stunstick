@@ -8,7 +8,8 @@ set -euo pipefail
 seconds=10
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# Windows can refuse to delete the current folder or a file that was just closed. That is no failed check.
+trap 'cd /; rm -rf "$work" || true' EXIT
 mkdir -p "$work/home/Library/Application Support" "$work/home/.config" "$work/tmp"
 
 if [[ "$(uname -s)" == Darwin || "$(uname -s)" == Linux ]]; then
